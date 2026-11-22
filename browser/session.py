@@ -120,12 +120,24 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
     """
     if not shares_bot_desktop_browser(session_info):
         return fn()
-    from bots.desktop import lease as _bd_lease
+    return run_fenced_dispatch(lambda _check_lease: fn())
+
+
+def run_fenced_dispatch(fn: Callable[[Callable[[], None]], dict[str, Any]]) -> dict[str, Any]:
+    """Fence a desktop action whose preparation can wait before it is sent."""
+    from bots.desktop import lease as _bd_lease  # health: allow PLC0415 -- desktop lease loads lazily on fenced desktop calls
+
+    def check_lease():
+        if _bd_lease.assert_agent_may_act().epoch != admitted.epoch:
+            raise _bd_lease.HumanHasControl(
+                "A human took over the bot's screen before this browser command was sent. "
+                "Tell the user what you need; retry once they hand back.")
+
     try:
         admitted = _bd_lease.assert_agent_may_act()
+        result = fn(check_lease)
     except _bd_lease.HumanHasControl as e:
         return {"success": False, "error": str(e), "code": "human_has_control"}
-    result = fn()
     if _bd_lease.get().epoch != admitted.epoch:
         return {"success": False, "code": "human_has_control",
                 "error": "A human took over the bot's screen while this browser command ran; its result was "
@@ -375,15 +387,16 @@ def _choice_changed(session_info: dict[str, Any]) -> bool:
     return made_for == UNKNOWN_CHOICE or made_for != _real_profile_choice()
 
 
-def _reuse_or_evict(cache_key: str, *, choice_only: bool = False) -> Optional[dict[str, Any]]:
+def _reuse_or_evict(cache_key: str, *, choice_only: bool = False, executor_only: bool = False) -> Optional[dict[str, Any]]:
     """The live session under ``cache_key``, else None once an unusable one is torn down. ``choice_only`` judges
-    just the choice it was made for."""
+    just the choice it was made for; ``executor_only`` requires a sandboxed executor session."""
     from browser import session_lifecycle as _lifecycle
     with _cleanup_lock:
         existing = _active_sessions.get(cache_key)
     if existing is None:
         return None
-    if not (_choice_changed(existing) or not choice_only
+    if (not executor_only or (existing.get("features") or {}).get("sandbox")) and not (
+            _choice_changed(existing) or not choice_only
             and (_lifecycle.session_has_expired(existing) or _backend_dead(existing))):
         return existing
     logger.info("Replacing expired, dead or no longer chosen browser session for %s", cache_key)
@@ -423,19 +436,29 @@ def get_session_info(cache_key: Optional[str] = None) -> dict[str, Any]:
     """Get or create the session for ``cache_key`` (thread-safe); starts the inactivity janitor and touches
     activity. A ``::local`` key forces a local browser even with a cloud provider configured."""
     from browser import session_lifecycle as _lifecycle
+    from bots.desktop import placement, runtime  # health: allow PLC0415 -- avoid circular import with bots.desktop
     from browser.session_cdp import ensure_cdp_supervisor, live_cdp_generation
     key = cache_key or "default"
+    required = placement.executor_only()
     _lifecycle.start_cleanup_thread()
     _lifecycle.update_session_activity(key)
-    reused = _reuse_or_evict(key)
+    reused = _reuse_or_evict(key, executor_only=required) if required else _reuse_or_evict(key)
     if reused is not None:
+        if required and not (reused.get("features") or {}).get("sandbox"):
+            raise RuntimeError("The deployment requires a browser in the terminal executor")
         return reused
 
     force_local = is_local_sidecar_key(key)
     home_key = hermes_home_key()
     for attempt in range(_STALE_ENDPOINT_RETRIES + 1):
         generation = live_cdp_generation(home_key)
-        session_info = _create_session_for_key(key, force_local)
+        if required:
+            from browser.session_sandbox import create_sandbox_session  # health: allow PLC0415 -- sandbox session loads lazily on terminal placement
+
+            runtime.tool_placement(expected_sandbox=True)
+            session_info = create_sandbox_session(key)
+        else:
+            session_info = _create_session_for_key(key, force_local)
         with _cleanup_lock:
             if key in _active_sessions:  # created concurrently during the launch: don't leak ours
                 winner = _active_sessions[key]
@@ -450,6 +473,8 @@ def get_session_info(cache_key: Optional[str] = None) -> dict[str, Any]:
                     break
         if winner is not None:
             _lifecycle.release_session_backend(key, stale_ours)
+            if required and not (winner.get("features") or {}).get("sandbox"):
+                raise RuntimeError("The deployment requires a browser in the terminal executor")
             return winner
         logger.info("Browser endpoint changed during session creation for %s; recreating", key)
         _lifecycle.release_session_backend(key, session_info)
