@@ -34,7 +34,7 @@ def _wire_browser_exec(monkeypatch, run_cli):
     monkeypatch.setattr(browser_session_cloud, "get_cloud_provider", lambda: None)
     monkeypatch.setattr(browser_session, "get_session_info", lambda *_a, **_kw: {
         "session_name": "review", "cdp_url": "http://127.0.0.1:9222", "features": {"local": True}})
-    monkeypatch.setattr(browser_use, "_attach_vault_supervisor", lambda *a: None)
+    monkeypatch.setattr(browser_use, "_attach_vault_supervisor", lambda *args, **kwargs: None)
     monkeypatch.setattr(browser_use, "_run_cli_killing_process_group", run_cli)
     return browser_use
 
@@ -154,3 +154,16 @@ def test_secret_write_re_admits_after_a_takeover_during_the_code_prompt(monkeypa
     res = vault._eval_js_secret("default", "fill()")
     assert res["success"] is False and res["error_type"] == "human_has_control"
     assert evaluated == ["fill()"], "the credential must not reach the page under a human lease"
+
+
+def test_unreadable_lease_blocks_delayed_dispatch_before_first_takeover():
+    from browser.session import run_fenced_dispatch
+
+    def prepare(check):
+        path = lease._path(None)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{")
+        check()
+        pytest.fail("command dispatched after the lease became unreadable")
+
+    assert run_fenced_dispatch(prepare)["code"] == "human_has_control"
