@@ -22,7 +22,7 @@ from persistence.sqlite.conversation._store.sessions import (
     session_count_by_source,
     touch_session_activity,
     update_session_cwd,
-    update_system_prompt,
+    write_system_prompt,
 )
 from persistence.sqlite.conversation._store.titles import set_session_title
 
@@ -588,7 +588,7 @@ class TestCompactRows:
 
     def _create(self, db, sid, *, system_prompt="big blob " * 500):
         create_session(db, session_id=sid, source="cli", model="m")
-        update_system_prompt(db, sid, system_prompt)
+        db._execute_write(lambda conn: write_system_prompt(db, conn, sid, system_prompt))
         return sid
 
     def test_compact_rows_omits_system_prompt(self, db):
@@ -628,7 +628,7 @@ class TestCompactRows:
         create_session(db, "tipc", "cli", parent_session_id="rootc")
         db._conn.execute("UPDATE sessions SET started_at=? WHERE id=?", (t0 + 101, "tipc"))
         append_message(db, "tipc", "user", "continuation")
-        update_system_prompt(db, "tipc", "big blob " * 500)
+        db._execute_write(lambda conn: write_system_prompt(db, conn, "tipc", "big blob " * 500))
         update_session_cwd(db, "tipc", "/tmp/w2", git_branch="dev", git_repo_root="/tmp/w2")
         db._conn.commit()
 

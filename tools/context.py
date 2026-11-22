@@ -66,6 +66,7 @@ from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import Optional, TypedDict
 
+from tools.connectors import is_connector_name
 from utils import env_var_enabled
 
 logger = logging.getLogger(__name__)
@@ -289,6 +290,9 @@ def _tool_refusal(tool_name: str, disabled: Optional[frozenset[str]]) -> Optiona
         return _message(tool_name, "only tools that act solely through the agent's sandbox are enabled")
     if disabled is None:
         return f"Tool execution is unavailable. {MANAGED_TOOL_POLICY_ERROR}"
+    if "manage_connections" in disabled:
+        if tool_name == "setup_mcp" or is_connector_name(tool_name):
+            tool_name = "manage_connections"
     if tool_name in disabled:
         return "This tool is disabled by managed deployment policy."
     return None
