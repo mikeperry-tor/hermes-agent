@@ -101,11 +101,12 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool)
     return None if fail_closed and root_is_mapping is not True else copy.deepcopy(effective)
 
 
-def _effective(raw: dict[str, Any]) -> dict[str, Any]:
+def _effective(raw: dict[str, Any], managed_snapshot: Optional[dict] = None) -> dict[str, Any]:
     if "agent" in raw:  # a non-mapping `agent:` reads as {}, as in load_config (#144067)
         raw = {**raw, "agent": section_mapping(raw, "agent")}
     expanded = _config._expand_env_vars(raw)
-    merged = managed_scope.apply_managed_overlay(expanded if isinstance(expanded, dict) else {})
+    merged = managed_scope.apply_managed_overlay(expanded if isinstance(expanded, dict) else {},
+                                                 managed_snapshot=managed_snapshot)
     return _config._normalize_root_model_keys(merged if isinstance(merged, dict) else {})
 
 
@@ -134,9 +135,19 @@ def _recover_user_raw(
     return copy.deepcopy(raw) if want_deepcopy else raw
 
 
+def _signatures(config_path: Path, managed_snapshot: Optional[dict]):
+    if managed_snapshot is None:
+        return _config._load_config_cache_sig(config_path)
+    try:
+        return _config.config_cache_version(config_path), None
+    except FileNotFoundError:
+        return None, None
+
+
 @one_override_scope_per_read
 def load_user_config_effective(config_path: Optional[Path] = None, *, fail_closed: bool = False,
-                               backup: bool = True) -> dict[str, Any]:
+                               backup: bool = True,
+                               managed_snapshot: Optional[dict] = None) -> dict[str, Any]:
     """User ``config.yaml`` → ``${VAR}`` expansion → managed overlay → model-key canonicalization.
     NO ``DEFAULT_CONFIG`` merge: a key absent from the file (and from the managed layer) is absent
     here, so ``{}`` sentinels and presence-sensitive bridges keep working. An absent file is an
@@ -147,7 +158,9 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     user file — in-process first, then
     the newest ``backups/config/*.good.*`` copy — is served through the same pipeline, so a
     mid-edit torn write never silently drops user overrides (same contract as ``load_config``).
-    Cached on the user + managed file signatures and the values of every referenced env var.
+    Cached on the user + managed file signatures and the values of every referenced env var. A
+    supplied validated managed snapshot bypasses the effective cache and is the only managed input
+    for this decision.
 
     ``backup=False`` skips the last-good copy of the active home's file and leaves the shared
     caches untouched, so a caller that may only read never suppresses a later default read's backup."""
@@ -157,16 +170,16 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     # snapshot IS the user layer (same seam load_config / read_raw_config honour).
     snapshot = worker_config_snapshot()
     if snapshot is not None:
-        return _effective(snapshot)
+        return _effective(snapshot, managed_snapshot)
     if user_config_ignored():
-        return _effective({})
+        return _effective({}, managed_snapshot)
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)
-    if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed)) is not None:
+    if managed_snapshot is None and (warm := _unlocked_effective_hit(config_path, path_key, fail_closed)) is not None:
         return warm
     with _config._CONFIG_LOCK:
-        user_sig, cache_sig = _config._load_config_cache_sig(config_path)
+        user_sig, cache_sig = _signatures(config_path, managed_snapshot)
         if cache_sig is not None and (hit := _effective_cache_hit(path_key, cache_sig)) is not None:
             effective, env_snapshot, root_is_mapping = hit
             if fail_closed and root_is_mapping is not True:
@@ -206,6 +219,9 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
             if loaded is not None and not isinstance(loaded, dict):
                 raise TypeError("config.yaml root is not a mapping")
             root_is_mapping = True
+
+        if managed_snapshot is not None:
+            return _effective(raw, managed_snapshot)
 
         env_snapshot = _config._env_ref_snapshot(raw)
         managed = managed_scope.load_managed_config()
