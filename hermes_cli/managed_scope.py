@@ -42,12 +42,13 @@ def _under_pytest() -> bool:
     return "PYTEST_CURRENT_TEST" in os.environ
 
 
-def get_managed_dir() -> Optional[Path]:
+def get_managed_dir(*, strict: bool = False) -> Optional[Path]:
     """Resolve the managed-scope directory, or None when no scope is present.
 
     Priority: ``$HERMES_MANAGED_DIR`` (IT-only bootstrap override; never persisted to any .env;
     honored only when non-empty AND the directory exists), then ``/etc/hermes`` when it exists.
-    A missing directory resolves to None — the common case, so it must be cheap + side-effect-free.
+    In strict mode return the selected path directly so stat on the file distinguishes absence from
+    an inaccessible directory. Normal callers keep the optional existing-directory check.
     """
     override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
     if override:
@@ -56,7 +57,7 @@ def get_managed_dir() -> Optional[Path]:
         return None
     else:
         p = _DEFAULT_MANAGED_DIR
-    return p if p.is_dir() else None
+    return p if strict or p.is_dir() else None
 
 
 def _raise_if_managed_dir_unreadable() -> None:
@@ -129,6 +130,13 @@ def _load_managed_file(name: str, cache: dict[str, tuple], parse, *, strict: boo
     return {}
 
 
+def _parse_managed_config(path: Path) -> dict:
+    parsed = fast_safe_load(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(parsed, dict):
+        raise ValueError("managed config.yaml must contain a mapping")
+    return parsed
+
+
 def load_managed_config(*, strict: bool = False) -> dict:
     """Parsed managed config.yaml, or {} when absent/malformed (fail-open). Always {} under a config
     backend that takes config and locks from elsewhere (remote mode, D18; boot warns about the file).
@@ -137,12 +145,8 @@ def load_managed_config(*, strict: bool = False) -> dict:
 
     if not get_config_backend().honors_managed_config():
         return {}
-    return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)
-
-
-def _parse_managed_config(path: Path):
-    doc = fast_safe_load(path.read_text(encoding="utf-8-sig"))
-    return {} if doc is None else doc  # an empty file is an empty layer; `[]` or `false` is malformed
+    return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config,
+                              strict=strict)
 
 
 def load_managed_env() -> dict[str, str]:
@@ -169,18 +173,21 @@ def promote_bare_models(config: dict, managed: dict) -> tuple[dict, dict]:
     return config, managed
 
 
-def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
+def apply_managed_overlay(
+    config: dict, *, strict: bool = False, managed_snapshot: Optional[dict] = None,
+) -> dict:
     """Overlay administrator-pinned config values on top of an already-built dict.
 
     ``${VAR}`` refs in the managed config expand against the PROCESS env only, so a user cannot
     shadow a managed literal via a ref they control; a bare root ``model: x/y`` string is promoted
     to ``model.default`` so it can't clobber the dict shape callers expect; managed values
     deep-merge ON TOP per leaf while sibling keys stay user-controlled. Returns ``config`` unchanged
-    when no scope is present; an error also returns it unchanged, or raises under *strict*.
-    Otherwise returns a merged copy.
+    when no scope is present; an error also returns it unchanged, or raises under *strict*. An
+    explicit validated snapshot is applied without rereading the file, and expansion/merge errors
+    then propagate. Otherwise returns a merged copy.
     """
     try:
-        managed = load_managed_config(strict=strict)
+        managed = load_managed_config(strict=strict) if managed_snapshot is None else managed_snapshot
         if not managed:
             return config
         # Imported lazily to avoid an import cycle (config imports managed_scope).
@@ -188,7 +195,7 @@ def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
         managed_expanded = _normalize_root_model_keys(_expand_env_vars(managed))
         return _deep_merge(*promote_bare_models(config, managed_expanded))
     except Exception:
-        if strict:
+        if strict or managed_snapshot is not None:
             raise
         logger.warning("managed scope: failed to apply config overlay", exc_info=True)
         return config
