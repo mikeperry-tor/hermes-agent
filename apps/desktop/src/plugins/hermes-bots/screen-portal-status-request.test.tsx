@@ -6,7 +6,7 @@
  * - retries, listeners, and secondary-socket retention deduplicate per bot identity and clean up
  */
 
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RosterRow } from './types'
@@ -35,7 +35,7 @@ vi.mock('./data', async () => {
       bot.sourceScoped || bot.remoteSource ? `${bot.connectionId}::${bot.name}` : bot.name
   }
 })
-vi.mock('./i18n', () => ({ useBots: () => ({ screen: {} }) }))
+vi.mock('./i18n', () => ({ useBots: () => ({ screen: { portalTitle: 'Screen', portalWatching: 'Watching', portalStopped: 'Stopped', portalNotInstalled: 'Desktop not installed' } }) }))
 vi.mock('./screen-open', () => ({ openBotScreen: vi.fn() }))
 
 import { host } from '@hermes/plugin-sdk'
@@ -43,7 +43,7 @@ import { host } from '@hermes/plugin-sdk'
 import { emitGatewayEvent } from '../../contrib/events'
 
 import type { DisplayStatus } from './screen-connection'
-import { useScreenPortalState } from './screen-portal'
+import { ScreenPortal, useScreenPortalState } from './screen-portal'
 import { $screenState, beginScreenStatusRequest, screenStateFor, setScreenStatus } from './screen-state'
 
 const bot: RosterRow = { name: 'ops' }
@@ -806,4 +806,21 @@ describe('secondary-connection push retention', () => {
     expect(host.requestProfile).toHaveBeenCalledTimes(2)
     view.unmount()
   })
+})
+
+it('shows the connection diagnostic instead of installation advice and clears it after recovery', () => {
+  const blocker = 'Could not inspect desktop dependencies; check the terminal sandbox connection and retry.'
+  setScreenStatus(bot, { ...stopped, installed: false, blocker })
+  const view = render(<ScreenPortal bot={bot} />)
+  expect(view.getByText(blocker)).toBeTruthy()
+  expect(view.queryByText('Desktop not installed')).toBeNull()
+  act(() => setScreenStatus(bot, { ...running, installed: false, blocker }))
+  expect(view.getByText('Watching')).toBeTruthy()
+  expect(view.queryByText(blocker)).toBeNull()
+  act(() => setScreenStatus(bot, stopped))
+  expect(view.queryByText(blocker)).toBeNull()
+  expect(view.getByText('Stopped')).toBeTruthy()
+  act(() => setScreenStatus(bot, { ...stopped, installed: false }))
+  expect(view.getByText('Desktop not installed')).toBeTruthy()
+  view.unmount()
 })
