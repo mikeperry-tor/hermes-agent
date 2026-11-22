@@ -8,6 +8,7 @@ platforms: [linux, macos, windows]
 metadata:
   hermes:
     tags: [qa, testing, browser, web, dogfood]
+    requires_tools: [browser_exec]
     related_skills: []
 ---
 
