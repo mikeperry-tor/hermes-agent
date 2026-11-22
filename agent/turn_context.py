@@ -634,6 +634,11 @@ def _refresh_mcp_tools_between_turns(agent: Any) -> None:
         if "tools.connectors.mcp" in sys.modules:
             from tools.connectors.mcp import adopt_late_connections
             adopt_late_connections(agent)
+        from tools.toolsets import managed_tool_selection_changed
+        if managed_tool_selection_changed(agent):
+            from agent.tool_snapshot import refresh_agent_mcp_tools
+            refresh_agent_mcp_tools(agent, quiet_mode=True)
+            return
         # Import-cost gate: MCP tools are only registered by code that already imported
         # ``tools.mcp.manager``; not in sys.modules => nothing to do.
         if not getattr(agent, "_skip_mcp_refresh", False) and "tools.mcp.manager" in sys.modules:
