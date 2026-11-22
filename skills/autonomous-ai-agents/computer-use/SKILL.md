@@ -9,6 +9,7 @@ metadata:
   hermes:
     tags: [computer-use, desktop, automation, gui, cross-platform]
     category: desktop
+    requires_tools: [computer_use]
     related_skills: []
 ---
 
