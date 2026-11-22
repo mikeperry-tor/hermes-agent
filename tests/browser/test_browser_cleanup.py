@@ -880,7 +880,7 @@ class TestSharedBrowserTabCleanup:
         combined_site = os.pathsep.join(p for p in (str(fake_dir), orig_site_dir) if p)
         monkeypatch.setattr(bu_cli, "_harness_site_dir", lambda: combined_site)
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, "-m", "browser_harness.run"])
-        monkeypatch.setattr(bu_cli, "_attach_vault_supervisor", lambda env, task_id: None)
+        monkeypatch.setattr(bu_cli, "_attach_vault_supervisor", lambda env, task_id, **_kw: None)
         monkeypatch.setattr(bu_cli, "_record_driven_tab", lambda env, task_id: None)
         monkeypatch.setattr(bu_cli, "_reload_if_republished", lambda env, gen: None)
         monkeypatch.setattr(bu_cli, "_own_harness_daemon", lambda env: False)
