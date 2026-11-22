@@ -518,3 +518,12 @@ def _get_approval_transport_config() -> tuple[str, str | None]:
         # prompt on a built-in surface the operator may not be watching.
         return "config-error", None
     return selected or "builtin", "builtin" if fallback == "builtin" else None
+
+
+def action_gate_bypasses(allow_mode_bypass: bool, bypass_honoured: bool) -> bool:
+    """Return True when the shared approval gate may bypass prompting."""
+    if allow_mode_bypass:
+        return bypass_honoured
+    # health: allow PLC0415 -- avoid circular import with gateway.session_finite
+    from gateway.session_finite import unattended_turn
+    return unattended_turn()

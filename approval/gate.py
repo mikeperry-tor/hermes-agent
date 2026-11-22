@@ -1575,7 +1575,7 @@ def _run_approval_gate(
     advice: str = "Find an alternative approach that avoids this action.",
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
-    pattern_keys: list[str] | None = None, require_human: bool = False, effect: dict | None = None, once_only=False,
+    pattern_keys: list[str] | None = None, require_human: bool = False, effect: dict | None = None, once_only=False, allow_mode_bypass: bool = True,
 ) -> dict:
     """Shared human-approval gate for a flagged action (tool call or write): decision core for
     :func:`request_tool_approval` and the file-tool write gates.
@@ -1598,7 +1598,7 @@ def _run_approval_gate(
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
     # guards honour it, so every action routed through this gate (computer_use, plugin rules, SSH-config writes,
     # dangerous-pattern prompts) must too, or "off" still prompts on those surfaces.
-    if not require_human and _bypass_honoured(approval_context._get_approval_mode()):
+    if not require_human and approval_context.action_gate_bypasses(allow_mode_bypass, _bypass_honoured(approval_context._get_approval_mode())):
         return _approved()
     session_key = get_current_session_key()
     # A once-only action is asked every time: no earlier session or always grant on its key covers it.
