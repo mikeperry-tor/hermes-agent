@@ -333,9 +333,15 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
     Snapshot → launch the real binary on the copy (or attach to the one already running) → its CDP URL.
     ``(None, message)`` when it can't (callers fall back to a fresh browser and report the message);
     ``(None, None)`` when consent is off. Raises ``RealProfileSettingsChanged`` when they were saved meanwhile."""
+    from bots.desktop.placement import executor_only
     from hermes_cli.browser_connect import (
         ENGINE_CONFLICT, RealProfileSettingsChanged, RealProfileSettingsUnreadable, _resolve_source_profile, real_profile_choice_in,
         real_profile_data_dir, real_profile_settings, resolve_real_profile_browser)
+    try:
+        if executor_only():
+            return None, "The deployment does not allow browsing with a real profile"
+    except RuntimeError as exc:
+        return None, str(exc)
     try:
         if not real_profile_consented():
             return _consent_revoked()
