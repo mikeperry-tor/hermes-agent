@@ -706,8 +706,6 @@ def _update_system_prompt_on_conn(
     holder: StoreHolder, conn: sqlite3.Connection, session_id: str, system_prompt: Optional[str],
 ) -> None:
     write_system_prompt(holder, conn, session_id, system_prompt)
-
-
 def write_system_prompt(holder: StoreHolder, conn, session_id: str, system_prompt: Optional[str], *,
                         managed_tools: list[str] | str | None = None) -> None:
     """Update the prompt and any producing policy in the caller's write transaction."""

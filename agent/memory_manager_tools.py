@@ -153,6 +153,8 @@ def inject_memory_provider_tools(agent: Any) -> int:
         getattr(agent, "disabled_toolsets", None),
     )
     added = 0
+    from tools.toolsets import session_tool_discovery_filter
+    permitted = session_tool_discovery_filter(agent)
     for raw_schema in get_schemas():
         schema = normalize_tool_schema(raw_schema)
         if schema is None:
@@ -160,15 +162,17 @@ def inject_memory_provider_tools(agent: Any) -> int:
                 "Memory provider returned a tool schema with no resolvable "
                 "name; skipping to avoid poisoning the request (%r)", raw_schema,
             )
-        elif schema["name"] in existing_tool_names or memory_tool_name_reserved_by_registry(
-            schema["name"],
-            memory_manager,
-            selected_names=selected_names,
-            disabled_names=disabled_names,
-            all_disabled=all_disabled,
-        ):
+        elif (schema["name"] in existing_tool_names
+              or not permitted(schema["name"])
+              or memory_tool_name_reserved_by_registry(
+                  schema["name"],
+                  memory_manager,
+                  selected_names=selected_names,
+                  disabled_names=disabled_names,
+                  all_disabled=all_disabled,
+              )):
             logger.debug(
-                "Memory provider tool %r collides with an existing or reserved registry tool; skipping",
+                "Memory provider tool %r collides with an existing, reserved, or disabled registry tool; skipping",
                 schema["name"],
             )
         else:

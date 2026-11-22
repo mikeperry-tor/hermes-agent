@@ -16,6 +16,10 @@ from agent.memory_manager_tools import (
     normalize_tool_schema,
     registry_reservation_sets,
 )
+from tools.context import discovery_tool_filter, managed_disabled_tools
+from tools.delegate_task_tool import adopt_session_delegation_mode
+from tools.registry import registry
+from tools.toolsets import managed_tool_snapshot_key, session_tool_discovery_filter
 from tools.user_device.schema import apply_device_parameter
 
 logger = logging.getLogger("tools.mcp.client")
@@ -24,6 +28,9 @@ logger = logging.getLogger("tools.mcp.client")
 # the reload RPC, gateway reload and late-binding refresh thread; the run loop
 # reads them during tool iteration and must never see a half-updated pair.
 _agent_tools_lock = threading.Lock()
+# Above any registry generation. Cache-parity forks retain their wire schema
+# across compaction and late discovery, unless managed authority changes.
+FROZEN_TOOL_SNAPSHOT_GENERATION = 2_147_483_647
 
 # (profile home, session id) -> (registry generation, toolset selection) of the tools[] this process last
 # pinned for that session. A rebuild from the pin in the SAME process (agent-cache eviction, ``/model``, a
@@ -75,11 +82,11 @@ def _tool_defs_content_changed(agent, new_defs: list) -> bool:
         return False
 
 
-def _drop_session_tools(agent, new_defs: list, new_names: set) -> tuple:
+def _drop_session_tools(agent, new_defs: list, new_names: set, permitted) -> tuple:
     # Drops only: runs after a merge, where a carried or pinned entry keeps the bytes already sent. The one-shot
     # schema variants (``tools.toolsets.agent_tool_surface``) shape fresh definitions, before any merge.
     from tools.toolsets import agent_tool_drops
-    drops = agent_tool_drops(agent)
+    drops = agent_tool_drops(agent) | {name for name in new_names if not permitted(name)}
     if not drops:
         return new_defs, new_names
     return [entry for entry in new_defs if _def_name(entry) not in drops], new_names - drops
@@ -95,33 +102,39 @@ def _frozen_tool_names(registered: set) -> frozenset:
 def _publish_tool_snapshot(
     agent, new_defs: list, new_names: set, *, snapshot_generation: int, built_generation: int, selection: tuple,
     staged_engine_names: set, content_aware: bool, prefix_registered: Optional[set], built_backend: str,
-    undo: Optional[dict], staged_memory_names: Optional[set] = None) -> tuple[set, bool]:
+    undo: Optional[dict], staged_memory_names: Optional[set] = None) -> Optional[tuple[set, bool]]:
     """Single atomic read-diff-publish under ``_agent_tools_lock`` so ``added`` matches what
     was published and a stale (older-generation) rebuild can't overwrite a newer one. Returns
-    the added names and whether the pin must be written: neither when nothing was published
-    (unchanged, or a newer snapshot won)."""
+    the added names and whether the pin must be written, or None if managed policy moved mid-build."""
     built_defs = new_defs
     with _agent_tools_lock:
+        if selection[2] != managed_disabled_tools():
+            return None
         # A refresh that changes nothing, or loses to a newer snapshot, still settled on the one it found:
         # from here on an earlier refresh may no longer be undone.
         agent._tool_snapshot_owner = owner = object()
         # Tolerate an agent that never set the generation (or a non-int mock).
         published_gen = getattr(agent, "_tool_snapshot_generation", -1)
         published_gen = published_gen if isinstance(published_gen, int) else -1
+        recorded_selection = getattr(agent, "_tool_snapshot_selection", None)
+        policy_changed = isinstance(recorded_selection, tuple) and selection[2] != recorded_selection[2]
         if snapshot_generation < published_gen:
-            return set(), False  # a newer snapshot already won
+            if not policy_changed:
+                return set(), False  # a newer snapshot already won
+            if published_gen != FROZEN_TOOL_SNAPSHOT_GENERATION:
+                return None
         before = _tool_snapshot_state(agent)
         current_defs = _agent_tool_defs(agent)
         current = {_def_name(t) for t in current_defs}
-        if prefix_registered is not None:
+        keep_prefix = prefix_registered is not None and not policy_changed
+        if keep_prefix:
             # Neither the registry (read after the build) nor the toolset selection moved since the last
             # snapshot: a name can only be new here because a check_fn flipped, and tools[] stays frozen
             # for that (#101367). A registration or a widened selection appends as before.
-            recorded_selection = getattr(agent, "_tool_snapshot_selection", None)
             frozen = built_generation == published_gen and selection == recorded_selection
             held = _frozen_tool_names(prefix_registered) if frozen else frozenset()
             new_defs, new_names = _merge_preserving_prefix(current_defs, new_defs, prefix_registered, held)
-        new_defs, new_names = _drop_session_tools(agent, new_defs, new_names)
+        new_defs, new_names = _drop_session_tools(agent, new_defs, new_names, permitted)
         # Record the generation (the one read BEFORE the build: a registration that landed during it may
         # be missing from these definitions) and selection even when unchanged, so an in-flight older
         # caller can't clobber.
@@ -134,25 +147,25 @@ def _publish_tool_snapshot(
         if isinstance(engine_names, set):
             effective_engine = (
                 ((engine_names & current & new_names) | (staged_engine_names & (new_names - current)))
-                if prefix_registered is not None else (staged_engine_names & new_names)
+                if keep_prefix else (staged_engine_names & new_names)
             )
         memory_names = getattr(agent, "_memory_provider_tool_names", None) if staged_memory_names is not None else None
         effective_memory = None
         if isinstance(memory_names, set) and staged_memory_names is not None:
             effective_memory = (
                 ((memory_names & current & new_names) | (staged_memory_names & (new_names - current)))
-                if prefix_registered is not None else (staged_memory_names & new_names)
+                if keep_prefix else (staged_memory_names & new_names)
             )
         owner_changed = (
             (effective_engine is not None and effective_engine != engine_names)
             or (effective_memory is not None and effective_memory != memory_names)
         )
         # Same name set: nothing to publish, unless ownership changed or the caller is
-        # content_aware (explicit reload, compaction) and the serialized schema bytes moved.
+        # content_aware (explicit reload, compaction) or policy changed and schema bytes moved.
         changed = (
             new_names != current
             or owner_changed
-            or (content_aware and _tool_defs_content_changed(agent, new_defs))
+            or ((content_aware or not keep_prefix) and _tool_defs_content_changed(agent, new_defs))
         )
         if changed:
             agent.tools = new_defs
@@ -163,13 +176,13 @@ def _publish_tool_snapshot(
             if effective_memory is not None and isinstance(memory_names, set):
                 memory_names.clear()
                 memory_names.update(effective_memory)
-        if prefix_registered is None:  # a rebuild: route on the backend its new delegate_task is from
+        if not keep_prefix:  # a rebuild: route on the backend its new delegate_task is from
             delegation_backends.adopt_built_backend(agent, built_defs, built_backend)
         after = _tool_snapshot_state(agent)
         if undo is not None:
             undo.update(owner=owner, before=before, after=after)
         # Two backends or two tool owners can build one schema: then only the owner moved, and it is pinned too.
-        repin = changed or after.get("_delegation_backend") != before.get("_delegation_backend")
+        repin = changed or policy_changed or after.get("_delegation_backend") != before.get("_delegation_backend")
         return (new_names - current if changed else set()), repin
 
 
@@ -244,41 +257,46 @@ def refresh_agent_mcp_tools(
 
     ``undo``: an empty dict, filled for ``undo_tool_refresh`` if this refresh published."""
     from tools.schemas import get_tool_definitions
-    from tools.registry import registry
     from tools.toolsets import agent_tool_surface, tool_selection_key
     enabled, disabled = _resolve_refresh_toolsets(agent, enabled_override, disabled_override)
-    # Generation captured BEFORE the slow get_tool_definitions call (a slower caller holding an
-    # OLDER set must not clobber a newer one); definitions computed OUTSIDE the lock.
-    snapshot_generation = registry._generation
-    built_backend = delegation_backends.saved_backend()
-    new_defs = agent_tool_surface(agent, list(
-        get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=quiet_mode) or []))
-    new_names = {_def_name(t) for t in new_defs}
-    # Post-build families re-appended on LOCALS only; live attributes untouched until publish.
-    staged_engine_names, staged_memory_names = _reinject_post_build_tools(agent, new_defs, new_names)
-    _reinject_authorized_dynamic_tools(agent, new_defs, new_names)
-    # Registry membership is read OUTSIDE ``_agent_tools_lock``: taking ``registry._lock``
-    # under the tools lock would be the first nesting of the two.
-    prefix_registered: Optional[set] = None
-    if preserve_prefix:
-        try:
-            prefix_registered = {entry.name for entry in registry.get_all_entries()}
-        except Exception:
-            pass  # fail open to the plain rebuild
-    else:
-        # Explicit reload and pre-first-turn rebuild. A same-name description
-        # change has to publish; between-turns refresh keeps preserve_prefix.
-        content_aware = True
-    # Read after the build and the membership read: a registration that landed meanwhile counts as one.
-    built_generation = registry._generation
-    added, repin = _publish_tool_snapshot(
-        agent, new_defs, new_names, snapshot_generation=snapshot_generation, built_generation=built_generation,
-        selection=tool_selection_key(enabled, disabled), staged_engine_names=staged_engine_names,
-        staged_memory_names=staged_memory_names,
-        content_aware=content_aware, prefix_registered=prefix_registered, built_backend=built_backend, undo=undo)
-    if repin:
-        persist_agent_tool_names(agent)  # so a rebuild after agent-cache eviction restores this order
-    return added
+    while True:
+        selection = tool_selection_key(enabled, disabled)
+        permitted = discovery_tool_filter(selection[2])
+        # Generation captured BEFORE the slow get_tool_definitions call (a slower caller holding an
+        # OLDER set must not clobber a newer one); definitions computed OUTSIDE the lock.
+        snapshot_generation = registry._generation
+        built_backend = delegation_backends.saved_backend()
+        new_defs = agent_tool_surface(agent, list(
+            get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=quiet_mode,
+                                 managed_policy=selection[2]) or []), permitted=permitted)
+        new_names = {_def_name(t) for t in new_defs}
+        # Post-build families re-appended on LOCALS only; live attributes untouched until publish.
+        staged_engine_names, staged_memory_names = _reinject_post_build_tools(agent, new_defs, new_names, permitted)
+        _reinject_authorized_dynamic_tools(agent, new_defs, new_names, permitted)
+        # Registry membership is read OUTSIDE ``_agent_tools_lock``: taking ``registry._lock``
+        # under the tools lock would be the first nesting of the two.
+        prefix_registered: Optional[set] = None
+        if preserve_prefix:
+            try:
+                prefix_registered = {entry.name for entry in registry.get_all_entries()}
+            except Exception:
+                pass  # fail open to the plain rebuild
+        else:
+            # Explicit reload and pre-first-turn rebuild. A same-name description
+            # change has to publish; between-turns refresh keeps preserve_prefix.
+            content_aware = True
+        # Read after the build and the membership read: a registration that landed meanwhile counts as one.
+        built_generation = registry._generation
+        outcome = _publish_tool_snapshot(
+            agent, new_defs, new_names, snapshot_generation=snapshot_generation, built_generation=built_generation,
+            selection=selection, staged_engine_names=staged_engine_names,
+            staged_memory_names=staged_memory_names,
+            content_aware=content_aware, prefix_registered=prefix_registered, built_backend=built_backend, undo=undo)
+        if outcome is not None:
+            added, repin = outcome
+            if repin:
+                persist_agent_tool_names(agent)  # so a rebuild after agent-cache eviction restores this order
+            return added
 
 
 def reprobe_tool_availability() -> None:
@@ -325,7 +343,7 @@ def persist_agent_tool_names(agent) -> None:
 
 def _write_tool_pin(agent) -> None:
     """Write the live snapshot through the agent's storage interface, else through its store. The full
-    definitions, keyed by the code that built them: another process or surface derives different bytes."""
+    definitions, keyed by the code and managed policy that built them."""
 
     db = getattr(agent, "_session_db", None)
     if not db or not getattr(agent, "session_id", None):
@@ -335,6 +353,9 @@ def _write_tool_pin(agent) -> None:
         with _agent_tools_lock:
             session_id = agent.session_id
             pin = {"version": version, "tools": _agent_tool_defs(agent)}
+            disabled = managed_tool_snapshot_key(agent)
+            if disabled != []:
+                pin["managed_disabled_tools"] = disabled
             backend = getattr(agent, "_delegation_backend", None)
             try:
                 mem_claimed = agent._memory_provider_tool_names
@@ -564,11 +585,25 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     process that wrote the pin a pinned Tool Search bridge tool keeps its slot (it is synthesized, never
     registered, exactly as the between-turns refresh keeps it) and a tool new only because its ``check_fn``
     flipped stays out (``_pin_restore_held``)."""
-    pinned, same_code, pinned_defs = _pinned_tool_defs(saved, {_def_name(t): t for t in _agent_tool_defs(agent)})
+    def snapshot_key():
+        return (getattr(agent, "_tool_snapshot_generation", None),
+                getattr(agent, "_tool_snapshot_selection", None),
+                getattr(agent, "_delegation_backend", None))
+
+    with _agent_tools_lock:
+        tools = getattr(agent, "tools", None)
+        fresh_defs = _agent_tool_defs(agent)
+        producing_snapshot = snapshot_key()
+        current_policy = managed_tool_snapshot_key(agent)
+        permitted = session_tool_discovery_filter(agent)
+    pinned_policy = saved.get("managed_disabled_tools", []) if isinstance(saved, dict) else []
+    if pinned_policy != current_policy:
+        # Old catalog bytes and direct/bridge choices no longer describe this deployment.
+        persist_agent_tool_names(agent)
+        return False
+    pinned, same_code, pinned_defs = _pinned_tool_defs(saved, {_def_name(t): t for t in fresh_defs})
     if not pinned:
         return False
-    from tools.registry import registry
-    fresh_defs = _agent_tool_defs(agent)
     fresh = {_def_name(t): t for t in fresh_defs}
     registered_names = {entry.name for entry in registry.get_all_entries()}
     carried = {_def_name(d) for d in pinned_defs if _def_name(d) not in fresh and _def_name(d) in registered_names}
@@ -582,8 +617,8 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     merged.extend(t for t in fresh_defs if _def_name(t) not in pinned_names and _def_name(t) not in held)
     merged = _drop_gated_carried_tools(merged, carried)
     merged_names = {_def_name(t) for t in merged}
-    _reinject_authorized_dynamic_tools(agent, merged, merged_names)
-    merged, merged_names = _drop_session_tools(agent, merged, merged_names)
+    _reinject_authorized_dynamic_tools(agent, merged, merged_names, permitted)
+    merged, merged_names = _drop_session_tools(agent, merged, merged_names, permitted)
     merged = _refresh_name_dependent_defs(merged, {_def_name(d) for d in pinned_defs} - merged_names, fresh)
     # A pin keeps its bytes, except the ``device`` parameter, which follows the device this agent was built for.
     merged = apply_device_parameter(agent, merged)
@@ -593,6 +628,8 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     )
     changed = merged != fresh_defs
     with _agent_tools_lock:
+        if getattr(agent, "tools", None) is not tools or snapshot_key() != producing_snapshot:
+            return False  # a concurrent refresh already published the newer snapshot
         if changed:
             agent.tools = merged
             agent.valid_tool_names = merged_names
@@ -603,10 +640,9 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
         if isinstance(_mem, set):
             _mem.clear()
             _mem.update(reconciled_mem)
-    if isinstance(saved, dict) and saved.get("delegation_backend"):
-        delegation_backends.adopt_built_backend(agent, pinned, saved["delegation_backend"])
-    from tools.delegate_task_tool import adopt_session_delegation_mode
-    adopt_session_delegation_mode(agent)  # the restored delegate_task decides joined vs background from here on
+        if isinstance(saved, dict) and saved.get("delegation_backend"):
+            delegation_backends.adopt_built_backend(agent, pinned, saved["delegation_backend"])
+        adopt_session_delegation_mode(agent)  # the restored delegate_task decides joined vs background from here on
     if not same_code or merged != list(pinned) or (saved_mem is not None and saved_mem != reconciled_mem):
         persist_agent_tool_names(agent)
     return changed
@@ -644,7 +680,7 @@ def _merge_preserving_prefix(current_defs: list, new_defs: list, registered_name
     return merged, {_def_name(t) for t in merged}
 
 
-def _reinject_authorized_dynamic_tools(agent, tools_list: list, name_set: set) -> None:
+def _reinject_authorized_dynamic_tools(agent, tools_list: list, name_set: set, permitted) -> None:
     """``message_agent`` is injected by an auth gate, never registered, so a registry-derived
     rebuild drops it. Scrub any stale copy from the STAGED pair and re-add it only when the live
     gate re-authorizes, so the publisher exposes a coherent ``(tools, valid_tool_names)``."""
@@ -652,12 +688,12 @@ def _reinject_authorized_dynamic_tools(agent, tools_list: list, name_set: set) -
 
     tools_list[:] = [entry for entry in tools_list if _def_name(entry) != MESSAGE_AGENT_TOOL_NAME]
     name_set.discard(MESSAGE_AGENT_TOOL_NAME)
-    if message_agent_authorized(agent):
+    if permitted(MESSAGE_AGENT_TOOL_NAME) and message_agent_authorized(agent):
         tools_list.append(message_agent_tool_schema())
         name_set.add(MESSAGE_AGENT_TOOL_NAME)
 
 
-def _reinject_post_build_tools(agent, tools_list: list, name_set: set) -> tuple[set, set]:
+def _reinject_post_build_tools(agent, tools_list: list, name_set: set, permitted) -> tuple[set, set]:
     """Append memory-provider and context-engine tools onto the caller's staged ``tools_list``
     / ``name_set`` (never the live agent attributes), mirroring ``agent_init``'s post-build
     injection. Idempotent and fail-soft. Returns ``(staged_engine_names, staged_memory_names)``
@@ -665,7 +701,7 @@ def _reinject_post_build_tools(agent, tools_list: list, name_set: set) -> tuple[
     matching agent_init."""
     def _add(schema) -> bool:
         name = schema.get("name", "") if isinstance(schema, dict) else ""
-        if not name or name in name_set:
+        if not name or name in name_set or not permitted(name):
             return False
         tools_list.append({"type": "function", "function": schema})
         name_set.add(name)
