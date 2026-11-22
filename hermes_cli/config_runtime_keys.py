@@ -34,6 +34,7 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     # Open dict read by available_personalities(); root ``personalities`` is the schema twin.
     "agent.personalities": "hermes_cli/personality.py available_personalities()",
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
+    "terminal.ssh_config": "terminal_backends/backends.py _ssh_config_from_config() (OpenSSH -F file for terminal.backend: ssh)",
 }
 
 
