@@ -173,7 +173,7 @@ def _resolve_parked_bridge_call(
     server_name = lookup_parked_mcp_tool(name)
     if server_name is None:
         return None
-    if refusal := tool_context.hosted_tool_refusal(name):
+    if refusal := tool_context.tool_refusal(name):
         return tool_error(refusal), None
     if not is_parked_mcp_tool_selected(name, server_name, enabled_toolsets, disabled_toolsets):
         return tool_error(ts.scope_block_reason(name)), None
@@ -409,7 +409,7 @@ def handle_function_call(
     function_name = _LEGACY_TOOL_ALIASES.get(function_name, function_name)
     ids = CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id)
     start = time.monotonic()
-    if refusal := tool_context.hosted_tool_refusal(function_name):
+    if refusal := tool_context.tool_refusal(function_name):
         # Callers outside the agent loop (execute_code RPC, the session kernel, the MCP bridge,
         # connector batches) meet the same allowlist before bridges, connectors or the registry.
         return tool_error(refusal)
