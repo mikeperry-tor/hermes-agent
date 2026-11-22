@@ -812,14 +812,11 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str, tool_und
             "compaction tool-definition refresh failed; keeping the session's existing tool snapshot", exc_info=True
         )
 
-    # ALWAYS rebuild the prompt at the admitted-commit boundary (maintainer-directed, #95681 arc). The
-    # previous "keep-prompt" containment branch put the OLD bytes back whenever the reloaded memory blocks
-    # were already embedded — which meant prompt-builder changes (guidance diets, new blocks, renames) NEVER
-    # reached a long-lived session. The cache argument for keeping bytes was hollow: when nothing changed,
-    # the rebuild is byte-identical and local KV prefixes survive on equality; when something changed, the
-    # cache was stale by definition and propagation is the point. Preserve OBJECT identity on byte-equality
-    # for backends that key on it.
-    rebuilt_system_prompt = agent._build_system_prompt(system_message)
+    # Rebuild to propagate prompt changes to long sessions. Preserve object identity when the bytes
+    # are unchanged for backends that use it for their KV cache.
+    from agent.prompt_refresh import build_prompt_with_policy
+    rebuilt_system_prompt, policy = build_prompt_with_policy(agent, system_message)
+    agent._prompt_managed_tools = policy
     if cached_system_prompt is not None and rebuilt_system_prompt == cached_system_prompt:
         new_system_prompt = agent._cached_system_prompt = cached_system_prompt
         from agent.system_prompt import reconstruct_static_prefix
@@ -1181,11 +1178,14 @@ def _commit_compaction(
                 persisted = rejoin_compressed_head_and_tail(compressed, verbatim_tail)
                 tail_count += len(verbatim_tail)
             from agent.compaction.persistence.store import commit_compaction, coverage_for_commit
+            from agent.prompt_refresh import with_prompt_policy
             covered_ids, unresolved_held = (lease.covered_ids, []) if lease.covered_ids else coverage_for_commit(
                 agent._session_db, agent.session_id, original_messages, verbatim_tail, persistence=store)
             commit_compaction(
                 agent._session_db, store,
-                agent.session_id, persisted, model_config_patch=dict(PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR),
+                agent.session_id, persisted,
+                model_config_patch=with_prompt_policy(
+                    dict(PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR), getattr(agent, "_prompt_managed_tools", None)),
                 watermark=held_watermark(agent, lease.watermark, messages, verbatim_tail),
                 lock_holder=lease.holder, tail_count=tail_count, carried_messages=carried_messages,
                 covered_ids=covered_ids, unresolved_held=unresolved_held,

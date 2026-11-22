@@ -107,7 +107,9 @@ def _adopt_live_compression_child(
 
         def row_getter(_db: Any, sid: str) -> Optional[dict[str, Any]]:
             record = store.sessions.get(sid)
-            return None if record is None else {"ended_at": record.ended_at, "system_prompt": record.system_prompt}
+            return None if record is None else {
+                "ended_at": record.ended_at, "system_prompt": record.system_prompt, "model_config": record.model_config,
+            }
 
         def loader(_db: Any, sid: str) -> list[dict[str, Any]]:
             return _read_conversation(store, sid)
@@ -145,13 +147,16 @@ def _adopt_live_compression_child(
     _rebind_session_context(child_session_id)
     _hand_off_session_segment(parent_session_id, child_session_id)
     agent._session_db_created = True
-    # The turn skips restore/rebuild while this slot is set, so it holds only the child's own prompt, and only
-    # when that prompt matches the current runtime (otherwise None -> rebuild).
+    # A seeded prompt bypasses normal restore. It must still match the actor and its live policy.
     from agent.conversation_loop import _stored_prompt_matches_runtime
+    from agent.prompt_refresh import stored_prompt_policy_changed, stored_prompt_refresh_epoch
+    from tools.toolsets import managed_tool_selection_changed
     child_prompt = child.get("system_prompt")
-    agent._cached_system_prompt = (
-        child_prompt if child_prompt and _stored_prompt_matches_runtime(agent, child_prompt) else None
-    )
+    agent._cached_system_prompt = None
+    if (child_prompt and _stored_prompt_matches_runtime(agent, child_prompt)
+            and not stored_prompt_policy_changed(agent, child) and not managed_tool_selection_changed(agent)
+            and not stored_prompt_refresh_epoch(agent, child)):
+        agent._cached_system_prompt = child_prompt
     agent._last_flushed_db_idx = len(recovered)
     agent._flushed_db_message_session_id = child_session_id
     agent._flushed_db_message_ids = {id(message) for message in recovered if isinstance(message, dict)}

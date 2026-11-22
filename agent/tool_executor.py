@@ -785,16 +785,6 @@ def _run_agent_tool_execution_middleware(
 
     trace = middleware_trace if middleware_trace is not None else []
     state = _ManagedToolResult(result=None, args=function_args, middleware_trace=trace, blocked=False, dispatched=False)
-    if tool_refusal(function_name) is not None:
-        # Refused by managed policy or hosted scope before Relay and every request/execution
-        # middleware: no host-side callback sees, rewrites or acts on a call that will not run.
-        state.dispatched = True
-        state.result = _dispatch_authorized_once(
-            agent, state, _ToolCallRef(function_name, function_args, effective_task_id, tool_call_id, trace),
-            execute=execute, scope_block=scope_block, display_index=display_index,
-            begin_execution=begin_execution, authorization_gate=authorization_gate,
-            emit_tool_start=emit_tool_start)
-        return state
     dispatch_lock, orig_args = threading.Lock(), (copy.deepcopy(function_args) if (has_effect_fence(getattr(agent, "session_id", None)) and isinstance(function_args, dict)) else function_args)
     claimed = False
     sdk = None
@@ -813,7 +803,7 @@ def _run_agent_tool_execution_middleware(
             emit_tool_start=emit_tool_start, sdk_wrappers=sdk, original_args=orig_args,
         )
 
-    if hosted_tool_refusal(function_name) is not None:
+    if tool_refusal(function_name) is not None:
         state.result = _authorized_dispatch(function_args)
         return state
     native, sdk = middleware.agent_tool_wrappers()
