@@ -89,6 +89,34 @@ class TestBuildSSHCommand:
         env = SSHEnvironment(host="h", user="u")
         assert env._build_ssh_command()[-1] == "u@h"
 
+    @pytest.mark.platforms("posix")
+    def test_explicit_ssh_config_pins_commands_and_separates_mux_identity(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ssh_env, "_SSH_MULTIPLEX", True)
+        path = str(tmp_path / "deployed ssh config")
+        default = SSHEnvironment(host="h", user="u")
+        managed = SSHEnvironment(host="h", user="u", ssh_config=path)
+        cmd = managed._build_ssh_command(send_env=("TZ",))
+        assert cmd[:7] == ["ssh", "-F", path, "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes"]
+        assert "StrictHostKeyChecking=accept-new" not in cmd
+        assert default.control_socket != managed.control_socket
+        assert default._control_socket_for(("TZ",)) != managed._control_socket_for(("TZ",))
+        captured = []
+
+        def capture(command, **_):
+            captured.append(command)
+            return subprocess.CompletedProcess(command, 0)
+
+        monkeypatch.setattr(ssh_env, "run_capture", capture)
+        managed._scp_upload("source", "destination")
+        assert captured[-1][:7] == ["scp", *cmd[1:7]]
+
+    def test_relative_ssh_config_is_refused_before_connecting(self, monkeypatch):
+        establish = MagicMock()
+        monkeypatch.setattr(SSHEnvironment, "_establish_connection", establish)
+        with pytest.raises(ValueError, match="absolute OpenSSH configuration"):
+            SSHEnvironment(host="h", user="u", ssh_config="relative.conf")
+        establish.assert_not_called()
+
     def _capture_run_bash(self, monkeypatch, env, cmd="echo ok"):
         captured = {}
 
@@ -147,6 +175,21 @@ class TestBuildSSHCommand:
         assert not any(a.startswith("SendEnv=") for a in captured["cmd"])
         assert captured["env"] is None
         assert env._snapshot_excluded_passthrough_names() == ()
+
+    def test_reload_env_clears_removed_terminal_ssh_config(self, tmp_path, monkeypatch):
+        from hermes_cli import config as hermes_config
+
+        home = tmp_path / "hermes-home"
+        home.mkdir()
+        env_file = home / ".env"
+        env_file.write_text("TERMINAL_SSH_CONFIG=/etc/ssh/private.conf\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.delenv("TERMINAL_SSH_CONFIG", raising=False)
+        hermes_config.reload_env()
+        assert os.environ.get("TERMINAL_SSH_CONFIG") == "/etc/ssh/private.conf"
+        env_file.write_text("", encoding="utf-8")
+        hermes_config.reload_env()
+        assert "TERMINAL_SSH_CONFIG" not in os.environ
 
 
 class TestControlSocketPath:
