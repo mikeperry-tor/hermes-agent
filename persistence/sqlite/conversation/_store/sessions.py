@@ -696,12 +696,6 @@ def update_session_meta(
     )
 
 
-def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Optional[str], *,
-                         managed_tools: list[str] | str | None = None) -> None:
-    """Store the full assembled system prompt snapshot."""
-    holder._execute_write(lambda conn: write_system_prompt(holder, conn, session_id, system_prompt, managed_tools=managed_tools))
-
-
 def write_system_prompt(holder: StoreHolder, conn, session_id: str, system_prompt: Optional[str], *,
                         managed_tools: list[str] | str | None = None) -> None:
     """Update the prompt and any producing policy in the caller's write transaction."""
