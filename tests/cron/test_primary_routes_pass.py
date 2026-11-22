@@ -336,7 +336,7 @@ def test_unreadable_managed_dir_is_not_shared_across_the_pass(root, tmp_path, mo
             raise PermissionError(13, "Permission denied", str(self))
         return real_stat(self, *a, **kw)
 
-    monkeypatch.setattr(managed_scope, "get_managed_dir", lambda: None if broken["on"] else real_dir())
+    monkeypatch.setattr(managed_scope, "get_managed_dir", lambda **_kwargs: None if broken["on"] else real_dir())
     monkeypatch.setattr(Path, "stat", stat)
     with pytest.raises(PermissionError):
         managed_scope.load_managed_config(strict=True)

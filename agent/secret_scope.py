@@ -378,14 +378,15 @@ def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: di
     templated = {k: v for k, v in raw.items() if "${" in v and secrets.get(k) == v}
     if not templated:
         return
-    from hermes_cli.env_loader import resolve_home_dotenv
+    from hermes_cli.env_loader import resolve_home_dotenv, routed_dotenv_lookup_env
+
     owned = _owns(hermes_home, process_home)
+    lookup = template_env if owned else routed_dotenv_lookup_env(Path(hermes_home))
     # A process-global key is read from os.environ, where the dotenv load expanded it against the live env: with
     # a template env it keeps that expansion, and a later line naming it sees it (a value config.yaml bridged over
     # it still differs, as on main).
     pinned = profile_env.is_global_env if owned and template_env is not None else None
-    resolved = resolve_home_dotenv(Path(hermes_home), process_home=owned, lookup_env=template_env if owned else None,
-                                   live_names=pinned)
+    resolved = resolve_home_dotenv(Path(hermes_home), process_home=owned, lookup_env=lookup, live_names=pinned)
     secrets.update((k, resolved[k]) for k in templated if k in resolved)
 
 
