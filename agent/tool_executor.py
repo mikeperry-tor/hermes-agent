@@ -58,7 +58,7 @@ from terminal_backends.lifecycle import get_active_env
 from tools.arg_coercion import coerce_tool_args
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
-from tools.context import bound_tool_progress, hosted_tool_refusal, propagate_context_to_thread
+from tools.context import bound_tool_progress, propagate_context_to_thread, tool_refusal
 from tools.results import (
     result_environment,
     maybe_persist_tool_result,
@@ -407,7 +407,7 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
     scope_block: Optional[str] = None
     try:
         from tools import deferral as _ts
-        if function_name != _ts.TOOL_CALL_NAME:
+        if not _ts.can_unwrap_call(function_name):
             return function_name, function_args, None
         underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
         # Connector batches keep the wrapper: scope/probe/hooks run per entry in the batch dispatcher.
@@ -679,10 +679,10 @@ def _dispatch_authorized_once(
         state.blocked = True
         return _blocked_tool_result(agent, ref, block_body=body, block_error_type=error_type, guardrail_decision=decision)
 
-    # Deny-by-default for a hosted scope, before plugin hooks, guardrails or any executor: every
+    # Managed denials and hosted allowlist, before plugin hooks, guardrails or any executor: every
     # sequential, concurrent and batched call reaches its executor (inline, memory provider, context
     # engine, registry) only through here.
-    block_message, block_error_type = hosted_tool_refusal(ref.name), "hosted_tool_refused"
+    block_message, block_error_type = tool_refusal(ref.name), "tool_policy_refused"
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
     with approvals_checked() as approved_effects:
@@ -767,7 +767,7 @@ def _run_agent_tool_execution_middleware(
 
     trace = middleware_trace if middleware_trace is not None else []
     state = _ManagedToolResult(result=None, args=function_args, middleware_trace=trace, blocked=False, dispatched=False)
-    if hosted_tool_refusal(function_name) is not None:
+    if tool_refusal(function_name) is not None:
         # Refused in a hosted scope before Relay and every request/execution middleware: no
         # host-side callback sees, rewrites or acts on a call that will not run.
         state.dispatched = True
