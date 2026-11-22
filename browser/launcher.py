@@ -170,6 +170,8 @@ def _max_user_namespaces() -> str:
 def needs_chromium_sandbox_bypass() -> bool:
     """True when Chromium needs --no-sandbox to start reliably (root, Docker, AppArmor userns, or a host
     whose kernel refuses the sandbox's namespaces)."""
+    if chromium_sandbox_required():
+        return False
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return True
     if running_in_docker():
@@ -274,6 +276,15 @@ def _configured_chromium_args() -> list[str]:
     return chromium_args()
 
 
+def chromium_sandbox_required() -> bool:
+    """Opt-in sandbox requirement; default retains native host/container launch behavior."""
+    from browser.session_cloud import browser_section
+    value = browser_section().get("require_sandbox", False)
+    if not isinstance(value, bool):
+        raise ValueError("browser.require_sandbox must be a boolean")
+    return value
+
+
 def build_chromium_argv(executable: str, user_data_dir: str, *, packaged: bool, headed: bool,
                         sandbox_bypass: bool, extra_args=()) -> list[str]:
     """The launch argv (pure in its inputs + host sandbox facts + ``browser.chromium_args``).
@@ -289,7 +300,15 @@ def build_chromium_argv(executable: str, user_data_dir: str, *, packaged: bool, 
     if not headed:
         argv.append("--headless=new")
     configured = _configured_chromium_args()
-    if sandbox_bypass and needs_chromium_sandbox_bypass():
+    required = chromium_sandbox_required()
+    bypass_switches = {
+        "no-sandbox", "disable-setuid-sandbox", "disable-seccomp-filter-sandbox",
+        "disable-namespace-sandbox", "disable-gpu-sandbox", "single-process",
+    }
+    if required and any(str(arg).strip().lstrip("-").partition("=")[0] in bypass_switches
+                        for arg in (*extra_args, *configured)):
+        raise ValueError("browser.require_sandbox conflicts with Chromium sandbox bypass flags")
+    if sandbox_bypass and not required and needs_chromium_sandbox_bypass():
         argv += [flag for flag in CHROMIUM_SANDBOX_BYPASS_ARGS if flag not in configured]
     argv += [str(a) for a in extra_args]
     argv += configured
@@ -346,7 +365,7 @@ def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: flo
         if rc is not None:
             tail = _log_tail(user_data_dir)
             hint = (" Chromium's sandbox could not start; add --no-sandbox to browser.chromium_args."
-                    if "sandbox" in tail.lower() else "")
+                    if "sandbox" in tail.lower() and not chromium_sandbox_required() else "")
             return None, f"Chromium exited with code {rc} during startup.{hint}" + (f"\n{tail}" if tail else "")
         if time.monotonic() >= deadline:
             return None, "Chromium did not expose a DevTools endpoint in time."
