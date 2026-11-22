@@ -125,20 +125,20 @@ def test_ssh_workspace_factory_disables_agent_file_sync(monkeypatch):
     monkeypatch.setattr(ssh_workspace_fs, "SSHEnvironment", FakeSshEnvironment)
     monkeypatch.setattr(ssh_workspace_fs, "_BACKENDS", {})
 
-    backend = ssh_workspace_fs.get_ssh_workspace_fs(
-        "remote-dev",
-        {
-            "backend": "ssh",
-            "cwd": "/srv/repos",
-            "ssh_host": "ssh.example",
-            "ssh_user": "dev",
-            "ssh_port": 2222,
-            "ssh_key": "/keys/id_ed25519",
-            "timeout": 45,
-        },
-    )
+    terminal_cfg = {
+        "backend": "ssh",
+        "cwd": "/srv/repos",
+        "ssh_host": "ssh.example",
+        "ssh_user": "dev",
+        "ssh_port": 2222,
+        "ssh_key": "/keys/id_ed25519",
+        "ssh_config": "/etc/hermes/executor-ssh.conf",
+        "timeout": 45,
+    }
+    backend = ssh_workspace_fs.get_ssh_workspace_fs("remote-dev", terminal_cfg)
 
     assert backend is not None
+    assert ssh_workspace_fs._parse_ssh_fs_config(terminal_cfg) == ssh_workspace_fs._BACKENDS["remote-dev"][0]
     assert backend.cwd == "/srv/repos"
     assert created == [
         {
@@ -149,6 +149,7 @@ def test_ssh_workspace_factory_disables_agent_file_sync(monkeypatch):
             "port": 2222,
             "key_path": "/keys/id_ed25519",
             "sync_files": False,
+            "ssh_config": "/etc/hermes/executor-ssh.conf",
         }
     ]
 
