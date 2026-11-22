@@ -114,6 +114,11 @@ def test_satellite_sources_apply_between_profile_and_managed_templates(home, mon
     assert values["COPY"] == f"{expected}/filled"
     assert values["LATE"] == "managed"
 
+    from terminal_backends.local import strip_launch_profile_env
+    child = strip_launch_profile_env({}, home, routed=True, scope=values)
+    assert child["COPY"] == f"{expected}/filled"
+    assert child["OPENAI_API_KEY"] == "satellite"
+
 
 def test_a_profile_template_the_managed_layer_also_sets_reads_the_managed_value(home):
     # PATH is process-global, so the managed layer leaves it out of the scope; the profile's template still
