@@ -285,11 +285,14 @@ def _scope_in_connected_mcp_servers(agent, result: Any) -> None:
         targets = json.loads(result).get("targets") or []
     except (AttributeError, TypeError, ValueError):
         return
+    # The result's tool list is a model-facing projection. Scope the verified
+    # registration even when its tools are all temporarily denied.
     connected = [
         str(t.get("name")) for t in targets
         if isinstance(t, dict) and t.get("kind") == "mcp" and t.get("state") == "connected"
-        and (int(t.get("tool_count") or 0) > 0 or bool(t.get("tools")))
-        and not t.get("disabled") and not t.get("removed")
+        and not t.get("disabled") and not t.get("removed") and not t.get("discovery_error")
+        and isinstance(t.get("name"), str) and t["name"]
+        and registry.get_tool_names_for_toolset(f"mcp-{t['name']}")
     ]
     dropped = {
         str(t.get("name")) for t in targets
@@ -331,7 +334,9 @@ def _setup_beat(agent, args: dict, ctx: InlineToolContext) -> Any:
 def _setup_mcp_shim(agent, args: dict, ctx: InlineToolContext) -> Any:
     # Replay shim for conversations whose cached prompt still names setup_mcp.
     # Not in _LEGACY_TOOL_ALIASES: inline tools bypass handle_function_call.
-    return _manage_connections(agent, {
+    # Route through INLINE_TOOL_EXECUTORS["manage_connections"] so disabling
+    # manage_connections in managed policy also refuses legacy setup_mcp calls.
+    return INLINE_TOOL_EXECUTORS["manage_connections"](agent, {
         "action": args.get("action", "enable"),
         "connectors": [{"name": args.get("server", ""), "mcp": True}],
     }, ctx)
@@ -395,8 +400,8 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
 
 def _coerced(name: str, executor: InlineToolExecutor) -> InlineToolExecutor:
     def _exec(agent, args: dict, ctx: InlineToolContext) -> Any:
-        from tools.context import hosted_tool_refusal
-        if refusal := hosted_tool_refusal(name):  # the table is an execution primitive: same allowlist
+        from tools.context import tool_refusal
+        if refusal := tool_refusal(name):  # the table is an execution primitive: same allowlist
             return json.dumps({"error": refusal}, ensure_ascii=False)
         return call_with_arg_checks(
             registry.get_entry(name), coerce_tool_args(name, args), lambda checked: executor(agent, checked, ctx))
