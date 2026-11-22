@@ -423,12 +423,16 @@ def _scoped_sid(session_id: str, device_task: Optional[str] = None) -> str:
     sid = str(session_id or "") + (f"#{device_task}" if device_task else "")
     return sid if get_hermes_home_override() is None else f"{sid}@{hermes_home_key()}"
 
-def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> ComputerUseBackend:
+def _get_backend(session_id: str = "", device_task: Optional[str] = None, *, requested_mode: Optional[str] = None) -> ComputerUseBackend:
     bare_sid, sid = str(session_id or ""), _scoped_sid(session_id, device_task)
     while True:
         with _backend_lock:
             # Mode resolved under the cache lock; YOLO mutation never holds the approval lock while releasing it.
             permission_mode = _cua_permission_mode(bare_sid)  # approval state is keyed by the Hermes session id
+            if requested_mode is not None and permission_mode != requested_mode:
+                # health: allow PLC0415 -- cua_backend_session loads at call time to keep computer_use import light
+                from tools.computer_use.cua_backend_session import DesktopChanged
+                raise DesktopChanged("Computer-use permissions changed; retry with fresh screen state")
             if (cached := _backends.get(sid)) is None:
                 # device="user": the user's computer's driver, through its device environment
                 if device_task:
@@ -453,32 +457,37 @@ def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> Com
         _stop_backend(cached, stale_lock, lambda e: None)
 
 @contextlib.contextmanager
-def _backend_for_call(session_id: str = "", device_task: Optional[str] = None) -> Generator[ComputerUseBackend, None, None]:
-    """Hold a live backend through dispatch, retrying admission but never an action.
+def _backend_for_call(session_id: str = "", device_task: Optional[str] = None, *, requested_mode: Optional[str] = None) -> Generator[ComputerUseBackend, None, None]:
+    """Hold one backend through dispatch. A queued action cannot change screens.
 
     A display/mode change or release can retire a backend before lock lookup or
     while a caller waits. Revalidate AFTER acquiring its profile-scoped call
     lock; teardown needs that same lock. Never wait under the global cache lock.
     """
     from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
+    # health: allow PLC0415 -- cua_backend_session loads at call time to keep computer_use import light
+    from tools.computer_use.cua_backend_session import DesktopChanged
 
     sid = _scoped_sid(session_id, device_task)
-    while True:
-        backend = _get_backend(session_id=session_id, **({"device_task": device_task} if device_task else {}))
-        with _backend_lock:
-            if _backends.get(sid) is not backend:
-                continue
-            call_lock = _backend_call_locks[sid]
-        with call_lock:
+    backend = _get_backend(
+        session_id=session_id,
+        requested_mode=requested_mode,
+        **({"device_task": device_task} if device_task else {}),
+    )
+    with _backend_lock:
+        if _backends.get(sid) is not backend:
+            raise DesktopChanged("The desktop driver changed; retry with fresh screen state")
+        call_lock = _backend_call_locks[sid]
+    with call_lock:
+        try:
             with _backend_lock:
                 if (_backends.get(sid) is not backend
                         or _backend_call_locks.get(sid) is not call_lock):
-                    continue
-                # A queued call can outlive a display/config change even when
-                # no other caller has replaced the cached backend yet.
-                if (_backend_permission_modes.get(sid) != _cua_permission_mode(str(session_id or ""))
-                        or backend_display_stale(_backend_displays.get(sid, ""), desktop_identity())):
-                    continue
+                    raise DesktopChanged("The desktop driver changed; retry with fresh screen state")
+                if backend_display_stale(_backend_displays.get(sid, ""), desktop_identity()):
+                    raise DesktopChanged("The desktop display changed; retry with fresh screen state")
+                if _backend_permission_modes[sid] != _cua_permission_mode(session_id):
+                    raise DesktopChanged("Computer-use permissions changed; retry with fresh screen state")
                 _backend_last_used[sid] = time.monotonic()
             try:
                 yield backend
@@ -486,7 +495,14 @@ def _backend_for_call(session_id: str = "", device_task: Optional[str] = None) -
                 with _backend_lock:
                     if _backends.get(sid) is backend:
                         _backend_last_used[sid] = time.monotonic()
-            return
+        except DesktopChanged:
+            # Drop only this backend. The next action can acquire the new
+            # owner, while this action keeps its original refusal.
+            with _backend_lock:
+                detached = _detach_locked(sid)[0] if _backends.get(sid) is backend else None
+            if detached is not None:
+                _stop_backend(detached, call_lock, lambda e: None)
+            raise
 
 
 def release_computer_use_session(session_id: str) -> bool:
@@ -539,6 +555,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     # Bot Desktop lease: while a human drives the screen every action, capture included, is refused.
     from bots.desktop import lease as _bd_lease
     from bots.desktop.runtime import ensure_started_for_tool as _bd_ensure_started
+    # health: allow PLC0415 -- cua_backend_session loads at call time to keep computer_use import light
+    from tools.computer_use.cua_backend_session import DesktopChanged, dispatch_fence, make_dispatch_fence
     def _refused(e: Exception) -> str:
         warning = (" Some inputs may already have landed. Re-capture after handback; do not replay the sequence."
                    if action in ("program", "run_steps") else "")
@@ -551,6 +569,9 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         admitted = None if device_task else _bd_lease.assert_agent_may_act()
     except _bd_lease.HumanHasControl as e:
         return _refused(e)
+    permission_mode = ""
+    _fence = make_dispatch_fence(admitted, _bd_lease, lambda: _cua_permission_mode(session_id), lambda: permission_mode)
+
     if admitted is not None:
         _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
     epoch = admitted.epoch if admitted is not None else None
@@ -562,13 +583,20 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         snapshot = _admit_sequence(session_id, device_task, epoch, action, args)
         if isinstance(snapshot, str):
             return snapshot
-    if (err := _preflight(action, args)) is not None:
+    permission_mode = _cua_permission_mode(session_id)
+    if (err := _preflight(action, args, allow_mode_bypass=permission_mode == "unrestricted")) is not None:
         return err
     # Acquire separately so startup errors retain the install hint; the stack
     # releases the admitted call lock on every dispatch return or exception.
     call = contextlib.ExitStack()
     try:
-        backend = call.enter_context(_backend_for_call(session_id, device_task))
+        backend = call.enter_context(_backend_for_call(session_id, device_task, requested_mode=permission_mode))
+    except DesktopChanged as e:
+        try:
+            _fence(check_permissions=False)
+        except _bd_lease.HumanHasControl as lease_error:
+            return _refused(lease_error)
+        return json.dumps({"error": str(e)})
     except Exception as e:
         from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name
         hint = ({"hint": "If the cua-driver binary is missing, run `hermes computer-use install`. If a Python "
@@ -577,32 +605,19 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         return json.dumps({"error": f"computer_use backend unavailable: {e}", **hint})
     try:
         with call:
-            # Re-check under the dispatch lock: approval, backend start-up and lock waits above can take
-            # seconds, and a human may have taken over meanwhile. A result produced after such a flip is
-            # discarded too — it may picture what they typed.
+            _fence()
+            token = dispatch_fence.set(_fence)
             try:
-                if admitted is not None:
-                    _bd_lease.assert_agent_may_act()
-            except _bd_lease.HumanHasControl as e:
-                return _refused(e)
-
-            def _fence() -> None:
-                # Any lease transition since admission voids the frame — including a full take-over /
-                # hand-back cycle that already finished: it still belongs to the human's turn. Capture
-                # paths call this BEFORE the frame is persisted, spilled or sent to auxiliary vision.
-                if admitted is not None and _bd_lease.get().epoch != admitted.epoch:
-                    raise _bd_lease.HumanHasControl(
-                        "A human took over this desktop while the action ran; its result was discarded. "
-                        "Tell the user what you need and re-capture once they hand back.")
-            _fence()  # input actions never receive fence=; refuse before the device op starts
-            if isinstance(book := getattr(backend, "notebook", None), Notebook):
-                clear = getattr(backend, "_clear_active_target", None)
-                if book.owner is not None and book.owner != (session_id, epoch) and callable(clear):
-                    clear()
-                book.scope(session_id, epoch)
-            if snapshot is not None and not _still_bound(backend, snapshot):
-                return json.dumps({"error": "Window capture changed during approval. Capture again.", "completed": 0})
-            result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
+                if isinstance(book := getattr(backend, "notebook", None), Notebook):
+                    clear = getattr(backend, "_clear_active_target", None)
+                    if book.owner is not None and book.owner != (session_id, epoch) and callable(clear):
+                        clear()
+                    book.scope(session_id, epoch)
+                if snapshot is not None and not _still_bound(backend, snapshot):
+                    return json.dumps({"error": "Window capture changed during approval. Capture again.", "completed": 0})
+                result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
+            finally:
+                dispatch_fence.reset(token)
             _fence()
             return result
     except _bd_lease.HumanHasControl as e:
@@ -634,7 +649,7 @@ def _admit_sequence(session_id, device_task, epoch, action, args):
     return target
 
 
-def _preflight(action: str, args: dict[str, Any]) -> Optional[str]:
+def _preflight(action: str, args: dict[str, Any], *, allow_mode_bypass: bool = True) -> Optional[str]:
     """Use one hard-block and consent path for single, explicit and generated inputs."""
     if (err := _reject_unsafe(action, args)) is not None:
         return err
@@ -643,12 +658,12 @@ def _preflight(action: str, args: dict[str, Any]) -> Optional[str]:
     if action == "run_steps" and isinstance(steps := _batch_steps(args), list):
         scopes = [(step["action"], step) for step in steps if step["action"] != "wait"]  # each step's own scope, all before the first runs
     for scope, scope_args in scopes:
-        if (err := _request_approval(scope, scope_args)) is not None:
+        if (err := _request_approval(scope, scope_args, allow_mode_bypass=allow_mode_bypass)) is not None:
             return err
     return None
 
 
-def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
+def _request_approval(action: str, args: dict[str, Any], *, allow_mode_bypass: bool = True) -> Optional[str]:
     """None if approved, else a JSON error string. The decision (yolo bypass, session/permanent grants, CLI prompt,
     gateway pending, cron/unattended policy, fail-closed with nobody to ask) is ``approval.gate``'s shared gate,
     so a computer_use grant is one store entry like any terminal pattern. Scope key ``cua:<action>:<mode>``:
@@ -665,6 +680,7 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
         advice="Find an alternative approach that avoids driving the desktop.",
         autoapprove_log_prefix="computer_use action in non-interactive non-gateway context",
         fail_closed_when_no_human=True,
+        allow_mode_bypass=allow_mode_bypass,
         no_human_block_message=(f"BLOCKED: computer_use `{action}` requires approval but no interactive user or "
                                 "gateway is present to approve it."),
     )
@@ -1882,30 +1898,7 @@ def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
     return to_agent_visible_cache_path(path, host_spill=True) if path else None
 
 # ── auxiliary.vision routing for captured screenshots ───────────────────────
-_MAX_VISION_DIM = 1456  # longest image side handed to the aux vision model: full-resolution desktop captures tokenize heavily
-# and can overflow small local-model context windows; ~1456px keeps SOM badges legible while cutting vision latency.
-
-def _shrink_capture_for_vision(raw: bytes, ext: str, max_dim: int = _MAX_VISION_DIM) -> tuple[bytes, Optional[str]]:
-    """Downscale encoded image bytes so the longest side is <= max_dim -> ``(bytes, scale_note)``. note is None when
-    unchanged (fits, or Pillow unavailable/failed), else it tells the vision model the factor so reported
-    coordinates map back to the real screen instead of being silently wrong."""
-    try:
-        from io import BytesIO
-        from PIL import Image
-        img = Image.open(BytesIO(raw))
-        if max(img.size) <= max_dim:
-            return raw, None
-        (orig_w, orig_h), out = img.size, BytesIO()
-        img.thumbnail((max_dim, max_dim))
-        new_w, new_h = img.size
-        img.save(out, format="JPEG" if ext == ".jpg" else "PNG")
-        fx, fy = (orig_w / new_w if new_w else 1.0), (orig_h / new_h if new_h else 1.0)
-        factor_clause = (f"multiply any coordinates you report by {fx:.2f} to map back to the real screen." if f"{fx:.2f}" == f"{fy:.2f}"
-                         else f"multiply any x coordinates you report by {fx:.2f} and any y coordinates by {fy:.2f} to map back to the real screen.")
-        return out.getvalue(), f"Screenshot downscaled from {orig_w}x{orig_h} to {new_w}x{new_h} for vision; {factor_clause}"
-    except Exception as exc:
-        logger.debug("computer_use: vision downscale skipped: %s", exc)
-        return raw, None
+from tools.computer_use._vision_scale import _MAX_VISION_DIM, _shrink_capture_for_vision
 
 def _should_route_through_aux_vision() -> bool:
     """True when ``_capture_response`` should hand the PNG to aux vision. Any failure returns False (fail open) so a
