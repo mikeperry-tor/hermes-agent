@@ -23,7 +23,7 @@ from persistence.sqlite.conversation._store.sessions import (
     search_sessions,
     update_session_runtime_lock,
     update_session_tool_names,
-    update_system_prompt,
+    write_system_prompt,
 )
 from persistence.sqlite.conversation._store.usage import update_session_billing_route
 from persistence_assembly import open_persistence, profile_scope
@@ -123,10 +123,10 @@ def test_route_changes_keep_the_prompt_and_replacement_collects_orphans(db):
     assert _prompt_count(db) == 1
 
     # Replacing the snapshot (a rebuild) is what orphans the previous bytes.
-    update_system_prompt(db, "s1", "replacement")
+    db._execute_write(lambda conn: write_system_prompt(db, conn, "s1", "replacement"))
     assert get_session(db, "s1")["system_prompt"] == "replacement"
     assert _prompt_count(db) == 2  # "replacement" + the still-referenced shared prompt
-    update_system_prompt(db, "s2", None)
+    db._execute_write(lambda conn: write_system_prompt(db, conn, "s2", None))
     assert get_session(db, "s2")["system_prompt"] is None
     assert _prompt_count(db) == 1
 
