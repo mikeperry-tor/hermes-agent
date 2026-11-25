@@ -128,8 +128,8 @@ class TurnExplainersMixin:
         # Hermes-authored content from later user hand-edits.
         mgr = getattr(self, "_checkpoint_mgr", None)
         if mgr is not None and getattr(mgr, "enabled", False):
-            from terminal_backends.workspace_paths import container_backend_for_task
-            if container_backend_for_task(task_id or "default") is None:  # container paths carry no host ledger entry
+            from agent.checkpoints.manager import CheckpointManager
+            if not CheckpointManager.unsupported_backend_reason(task_id or "default"):
                 for _p in landed_paths:
                     with suppress(Exception):
                         mgr.record_agent_write(_p)
