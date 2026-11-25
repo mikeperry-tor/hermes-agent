@@ -511,7 +511,10 @@ def _mark_verification_stale(task_id: str, resolved_paths: list[str],
     try:
         from agent.coding_context import project_facts_for
         from agent.verification_evidence import mark_workspace_edited
+        from terminal_backends.workspace_paths import uses_ssh_for_task  # health: allow PLC0415 -- avoid circular import with terminal_backends
 
+        if uses_ssh_for_task(task_id):
+            return
         parents = [str(Path(p).parent) for p in paths]
         cwd = (next((c for c in parents if project_facts_for(c)), None)
                or _authoritative_workspace_root(task_id) or parents[0])
