@@ -51,6 +51,8 @@ from tools.builtin.files.tracking import (
     _programmatic_read,
     _patch_failure_tracker, _read_tracker, _read_tracker_lock, _record_not_found,
     _record_patch_failure, _reset_patch_failures, _task_data, is_programmatic_read)
+from tools.file_tools_ssh_writes import patch_ssh_replace, write_ssh_file
+from tools.file_tools_ssh_patch import patch_ssh_v4a
 
 logger = logging.getLogger(__name__)
 
@@ -642,8 +644,12 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
                     complete, redacted = _note_read_coverage(
                         task_data, tracked_path, snap, offset, end_line, total_lines, redacted)
                 complete = complete and not redacted
+            if ssh_key is not None and complete:
+                task_data.setdefault("ssh_write_baselines", {})[ssh_key] = snap
         elif ssh_key is None and not uses_host:
             complete = not partial and not redacted
+        if ssh_key is not None and not complete:
+            task_data.setdefault("ssh_write_baselines", {}).pop(ssh_key, None)
         if not stable or count >= 4:
             task_data["dedup"].pop(dedup_key, None)
             task_data["dedup_generation_reads"].discard(dedup_key)
@@ -1119,6 +1125,15 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     (unadvertised in the schema; the mirror rejection error teaches it — the
     cross-PROFILE guard it was named for no longer exists).
     """
+    if uses_ssh_for_task(task_id):
+        if error := get_nt_namespace_error(path, verb="Write"):
+            return tool_error(error)
+        try:
+            requested = _anchor_ssh_path(_hosted_tilde(path, task_id), task_id)
+            return write_ssh_file(_get_ssh_file_ops(task_id), requested, content, task_id)
+        except (OSError, ValueError) as exc:
+            return tool_error(str(exc))
+
     # write_file checks the binary-document guard before the mirror guard.
     err = (_check_sensitive_path(path, task_id)
            or _check_binary_document_write(path, task_id)
@@ -1214,6 +1229,23 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     return paths, content_paths, entry_paths
 
 
+def _patch_ssh_tool(shape, path, old_string, new_string, replace_all, patch, task_id):
+    try:
+        if shape is PatchShape.V4A:
+            if not patch:
+                return tool_error("patch content required")
+            return patch_ssh_v4a(_get_ssh_file_ops(task_id), patch, task_id)
+        if not path or old_string is None or new_string is None:
+            return tool_error("path, old_string, and new_string are required.")
+        if error := get_nt_namespace_error(path, verb="Write"):
+            return tool_error(error)
+        requested = _anchor_ssh_path(_hosted_tilde(path, task_id), task_id)
+        return patch_ssh_replace(_get_ssh_file_ops(task_id), requested, old_string,
+                                 new_string, replace_all, task_id)
+    except (OSError, ValueError) as exc:
+        return tool_error(str(exc))
+
+
 def patch_tool(mode: str | None = None, path: str | None = None, old_string: str | None = None,
                new_string: str | None = None, replace_all: bool = False, patch: str | None = None,
                task_id: str = "default", cross_profile: bool = False,
@@ -1228,6 +1260,8 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     shape = patch_shape({"mode": mode, "path": path, "old_string": old_string, "patch": patch})
     if shape is None:
         return tool_error(PATCH_SHAPE_ERROR)
+    if uses_ssh_for_task(task_id):
+        return _patch_ssh_tool(shape, path, old_string, new_string, replace_all, patch, task_id)
     _paths_to_check = [path] if path else []
     _content_write_paths = list(_paths_to_check)
     _entry_paths: list[str] = []
