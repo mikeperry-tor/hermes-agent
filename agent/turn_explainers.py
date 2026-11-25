@@ -120,14 +120,21 @@ class TurnExplainersMixin:
         changed = getattr(self, "_turn_file_mutation_paths", None)
         if changed is None or not _extract_file_mutation_targets(tool_name, args):
             return
-        if not file_mutation_result_landed(tool_name, result):
+        landed = file_mutation_result_landed(tool_name, result)
+        from terminal_backends.workspace_paths import uses_ssh_for_task
+        from terminal_backends.terminal_scope import TerminalPolicyUnavailable
+        try:
+            ssh = uses_ssh_for_task(task_id or "default")
+        except TerminalPolicyUnavailable:
             return
-        landed_paths = _extract_landed_file_mutation_paths(tool_name, args, result)
+        if not landed and not ssh:
+            return
+        landed_paths = _extract_landed_file_mutation_paths(tool_name, args, result, report_only=not landed)
         changed.update(landed_paths)
         # Feed the checkpoint agent-write ledger so /rollback's safe mode can tell
         # Hermes-authored content from later user hand-edits.
         mgr = getattr(self, "_checkpoint_mgr", None)
-        if mgr is not None and getattr(mgr, "enabled", False):
+        if landed and not ssh and mgr is not None and getattr(mgr, "enabled", False):
             from agent.checkpoints.manager import CheckpointManager
             if not CheckpointManager.unsupported_backend_reason(task_id or "default"):
                 for _p in landed_paths:

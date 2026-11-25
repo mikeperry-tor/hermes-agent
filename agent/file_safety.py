@@ -315,8 +315,7 @@ def _home_write_denied_files(home: str) -> list[str]:
     # it is routine. It can carry ProxyCommand / Match exec, so it goes through the
     # approval gate instead (_approval_paths_by_key).
     base = os.path.realpath(home)
-    return [resolve_below(base, name) for name in (
-        ".ssh/authorized_keys", ".ssh/id_rsa", ".ssh/id_ed25519", *HOME_CREDENTIAL_FILES)]
+    return [resolve_below(base, name) for name in (*SSH_KEY_FILES, *HOME_CREDENTIAL_FILES)]
 
 
 def _hermes_write_denied_files(stores: list[Path]) -> list[str]:
@@ -337,12 +336,14 @@ def _hermes_write_denied_files(stores: list[Path]) -> list[str]:
         *SECRET_CACHE_STORES, PROXY_TOKEN_FILE,
     )
     return [*(resolve_below(str(base), f) for base in stores for f in hermes_files),
-            *map(os.path.realpath, ("/etc/sudoers", "/etc/passwd", "/etc/shadow"))]
+            *map(os.path.realpath, WRITE_PROTECTED_SYSTEM_FILES)]
 
 
 # Home-root single-file credential stores. Also hidden by the dashboard Files API (hermes_cli.web_routers.files);
 # agent/redact.py treats a read of one as secret-bearing output. ``_netrc`` is the name curl and git use on Windows.
 HOME_CREDENTIAL_FILES = (".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials")
+SSH_KEY_FILES = (".ssh/authorized_keys", ".ssh/id_rsa", ".ssh/id_ed25519")
+WRITE_PROTECTED_SYSTEM_FILES = ("/etc/sudoers", "/etc/passwd", "/etc/shadow")
 
 # Home-relative credential directories (POSIX paths). Also dropped from profile exports (hermes_cli.profiles)
 # and hidden by the dashboard Files API.
