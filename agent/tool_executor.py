@@ -1097,6 +1097,7 @@ def _commit_tool_result(
     if not (blocked or is_error):
         function_result = observe_onboarding_result(agent, function_name, function_args, function_result)
     if observed:
+        mutation_result = function_result
         if not blocked:
             function_result = (guardrail or agent._append_guardrail_observation)(
                 function_name, function_args, function_result, failed=is_error, tool_call_id=tool_call_id)
@@ -1107,7 +1108,7 @@ def _commit_tool_result(
         if not blocked:
             try:
                 agent._record_file_mutation_result(
-                    function_name, function_args, function_result, is_error, task_id=effective_task_id,
+                    function_name, function_args, mutation_result, is_error, task_id=effective_task_id,
                 )
             except Exception as _ver_err:
                 logging.debug("file-mutation verifier record failed: %s", _ver_err)
@@ -1954,7 +1955,7 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
 def plan_tool_execution(agent, tool_calls, effective_task_id: str) -> list[tuple]:
     active_env = get_active_env(effective_task_id)
     cwd = Path(active_env.cwd) if active_env is not None and active_env.cwd else None
-    return _plan_tool_batch_segments(tool_calls, agent=agent, execution_cwd=cwd)
+    return _plan_tool_batch_segments(tool_calls, agent=agent, execution_cwd=cwd, task_id=effective_task_id)
 
 
 def execute_tool_calls_segmented(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, segments=None) -> None:
