@@ -662,10 +662,6 @@ def check_tts_requirements() -> bool:
 # --- Registry ---
 from tools.registry import registry, tool_error
 
-def _output_path_description(home: str) -> str:
-    return f"Optional custom file path to save the audio. Defaults to {home}/audio_cache/<timestamp>.mp3"
-
-
 def _tts_schema_overrides() -> dict:
     """The ElevenLabs voice-selection surface, only while ElevenLabs is the configured provider."""
     params = copy.deepcopy(TTS_SCHEMA["parameters"])
@@ -687,17 +683,13 @@ _ELEVENLABS_VOICE_SENTENCE = "The provider is user-configured (ElevenLabs); pick
 
 TTS_SCHEMA: dict[str, Any] = {
     "name": "text_to_speech",
-    "description": "Convert text to speech audio. Returns a MEDIA: path that the platform delivers as native audio. Compatible providers render as a voice bubble on Telegram; otherwise audio is sent as a regular attachment. In CLI mode, saves to ~/voice-memos/. " + _CONFIGURED_VOICE_SENTENCE,
+    "description": "Convert text to speech audio. Returns a MEDIA: path that the platform delivers as native audio. Compatible providers render as a voice bubble on Telegram; otherwise audio is sent as a regular attachment. Audio is saved in the active profile's audio cache. " + _CONFIGURED_VOICE_SENTENCE,
     "parameters": {
         "type": "object",
         "properties": {
             "text": {
                 "type": "string",
                 "description": "The text to convert to speech. Provider-specific per-request character caps apply automatically (OpenAI 4096, xAI 15000, MiniMax 10000, ElevenLabs 5k-40k depending on model); longer input is split into ordered chunks without silent truncation."
-            },
-            "output_path": {
-                "type": "string",
-                "description": _output_path_description("the profile HERMES_HOME")
             },
             "speed": {
                 "type": "number",
@@ -725,7 +717,7 @@ registry.register(
     schema=TTS_SCHEMA,
     handler=lambda args, **kw: text_to_speech_tool(
         text=args.get("text", ""),
-        **{k: args.get(k) for k in ("output_path", "speed", "instructions", "voice_id", "find_voices")}),
+        **{k: args.get(k) for k in ("speed", "instructions", "voice_id", "find_voices")}),
     check_fn=check_tts_requirements,
     emoji="🔊",
     compat_args=("voice_id", "find_voices"),  # advertised per provider; find_voices needs no text
