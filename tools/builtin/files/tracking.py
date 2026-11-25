@@ -359,6 +359,10 @@ def _mark_verification_stale(
     if not paths or not _on_host(paths[0]):
         return
     try:
+        from terminal_backends.workspace_paths import uses_ssh_for_task  # health: allow PLC0415 -- avoid circular import with terminal_backends
+
+        if uses_ssh_for_task(task_id):
+            return
         parents = [str(Path(p).parent) for p in paths]
         cwd = (
             next((c for c in parents if project_facts_for(c)), None)
