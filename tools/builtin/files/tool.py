@@ -32,7 +32,7 @@ from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.builtin.files.result_paths import ResultPaths
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import SSHPathState, ShellFileOperations
-from tools.builtin.files.search import PreviewMatch
+from tools.builtin.files.search import PreviewMatch, split_search_roots
 from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
     normalize_read_pagination, normalize_search_pagination,
@@ -939,6 +939,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                 file_ops, resolved_str, path, task_id, offset, limit, tail)
         if result is None:
             return _dedup_stub_or_block(task_data, dedup_key, path)
+        ssh_key = dedup_key[0] if ssh_path else None
         result_dict = result.to_dict()
 
         early = _unread_reply(result, result_dict, path, resolved_str, task_id, ssh_path=ssh_path)
@@ -1469,6 +1470,32 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
         return tool_error(str(e))
 
 
+def _search_ssh_tool(pattern: str, path: str, target: str, file_glob: str | None,
+                     limit: int, offset: int, output_mode: str, context: int,
+                     order: str, task_id: str, count: int) -> str:
+    alternatives = tuple(_anchor_ssh_path(part, task_id) for part in split_search_roots(path)
+                         if not get_nt_namespace_error(part, verb="Search"))
+    result = _get_ssh_file_ops(task_id).search_ssh(
+        pattern, _anchor_ssh_path(path, task_id), target, file_glob,
+        limit, offset, output_mode, context, order, alternatives)
+    result_dict = result.to_dict()
+    if count >= 3:
+        result_dict["_warning"] = f"You have run this exact search {count} times consecutively."
+    if result.truncated:
+        result_dict["_hint"] = f"Results truncated. Use offset={offset + limit} to see more."
+    return json.dumps(result_dict)
+
+
+def _redact_search_matches(result, paths: ResultPaths) -> None:
+    for m in getattr(result, "matches", None) or ():
+        if getattr(m, "content", None):
+            hide = partial(redact_sensitive_text, file_read=True,
+                           secret_file=_is_secret_file_arg(paths.resolved(m.path)))
+            if isinstance(m, PreviewMatch):
+                m.seal(hide)
+            m.content = hide(m.content)
+
+
 def search_tool(pattern: str, target: str = "content", path: str = ".",
                 file_glob: str | None = None, limit: int = 50, offset: int = 0,
                 output_mode: str = "content", context: int = 0,
@@ -1504,6 +1531,9 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         if nt_err:
             return tool_error(nt_err)
         path = _hosted_tilde(path, task_id)
+        if uses_ssh_for_task(task_id):
+            return _search_ssh_tool(
+                pattern, path, target, file_glob, limit, offset, output_mode, context, order, task_id, count)
         try:
             resolved_search_path = str(_resolve_path_for_task(path, task_id))
         except (OSError, ValueError, RuntimeError) as exc:
@@ -1527,13 +1557,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
         paths = ResultPaths(task_id)
         omitted = _filter_read_blocked_search_results(result, paths)
-        for m in getattr(result, "matches", None) or ():
-            if getattr(m, "content", None):
-                hide = partial(redact_sensitive_text, file_read=True,
-                               secret_file=_is_secret_file_arg(paths.resolved(m.path)))
-                if isinstance(m, PreviewMatch):
-                    m.seal(hide)
-                m.content = hide(m.content)
+        _redact_search_matches(result, paths)
         # The path-grouped text block saves the model tokens; a cell also gets the match dicts, always
         # present for a content search (an empty list when nothing matched) so code can iterate them,
         # beside the grouped keys existing cells already read.
