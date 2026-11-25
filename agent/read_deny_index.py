@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import stat
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Optional
 
 from agent import file_safety
@@ -80,7 +80,7 @@ def _store_reason(key: str, index: ReadDenyIndex) -> Optional[str]:
 
 
 def read_block_error(path: str, index: Optional[ReadDenyIndex] = None, *,
-                     resolved: Optional[str] = None) -> Optional[str]:
+                     resolved: Optional[str] = None, ssh_path: bool = False) -> Optional[str]:
     """``file_safety.get_read_block_error(path)`` against *index* (default: the denylist as it is on disk now).
     *resolved* is what *path* resolves to, from a caller that just resolved it."""
     # NT/device-namespace check runs on the RAW string, before resolve():
@@ -90,6 +90,19 @@ def read_block_error(path: str, index: Optional[ReadDenyIndex] = None, *,
     # normal path normalization, defeating prefix-comparison denylists.
     if nt_error := file_safety.get_nt_namespace_error(path, verb="Read"):
         return nt_error
+    if ssh_path:
+        ssh_resolved = PurePosixPath(path)
+        if (file_safety.is_blocked_device_path(path, ssh_path=True)
+                or file_safety.is_blocked_device_path(str(ssh_resolved), ssh_path=True)):
+            reason = ("is a device or process file: reading it can hang or leak process state "
+                      "(environment, command line, memory layout)." + file_safety._DID_SUFFIX)
+        elif file_safety.is_project_env_basename(ssh_resolved.name):
+            reason = ("is a secret-bearing environment file and cannot be read to prevent credential "
+                      "leakage. If you need to check the file structure, read .env.example instead."
+                      + file_safety._DID_SUFFIX)
+        else:
+            reason = None
+        return f"Access denied: {path} {reason}" if reason else None
     from terminal_backends.hosted_scope import sandbox_lexical_path
     local = file_safety.local_drive_spelling(path)
     if (lexical := sandbox_lexical_path(local)) is not None:

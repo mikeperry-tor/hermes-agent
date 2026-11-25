@@ -23,7 +23,7 @@ from pathlib import Path
 import stat
 import threading
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from agent.coding_context import project_facts_for
 from agent.verification_evidence import mark_workspace_edited
@@ -32,6 +32,20 @@ from terminal_backends.workspace_paths import _authoritative_workspace_root, _re
 from tools.builtin.files.state import _evict_oldest
 
 logger = logging.getLogger("tools.builtin.files.tool")
+
+
+class SSHFileKey(NamedTuple):
+    host: str
+    port: int
+    user: str
+    path: str
+
+    @classmethod
+    def for_backend(cls, environment, path: str):
+        return cls(environment.host, environment.port, environment.user, path)
+
+    def ledger_path(self) -> str:
+        return f"ssh://{self.user}@{self.host}:{self.port}{self.path}"
 
 
 class _PerAgentTracker(dict):
@@ -204,7 +218,8 @@ def _dedup_lookup(task_id: str, dedup_key: tuple) -> tuple[dict, tuple | None, b
 
 
 def _note_read_served(task_data: dict, dedup_key: tuple, path: str, offset: int, limit: int,
-                      content: str | None = None, continuation: dict | None = None) -> tuple[int, dict]:
+                      content: str | None = None, continuation: dict | None = None,
+                      *, version: tuple | None = None) -> tuple[int, dict]:
     """Record that a read's content was served; returns ``(consecutive count, dedup map)``.
     The loop key includes the served text, so a region whose content changed between reads is not a repeat."""
     if _programmatic_read.get():
@@ -215,7 +230,10 @@ def _note_read_served(task_data: dict, dedup_key: tuple, path: str, offset: int,
         task_data["dedup_continuations"][dedup_key] = continuation
     else:
         task_data["dedup_continuations"].pop(dedup_key, None)
-    return _bump_consecutive(task_data, ("read", path, offset, limit, hash(content))), task_data["dedup"]
+    read_key: tuple = ("read", path, offset, limit, hash(content))
+    if version is not None:
+        read_key += (version,)
+    return _bump_consecutive(task_data, read_key), task_data["dedup"]
 
 
 def _bump_consecutive(task_data: dict, key: tuple) -> int:
@@ -230,6 +248,16 @@ def _bump_consecutive(task_data: dict, key: tuple) -> int:
     return task_data["consecutive"]
 
 
+def _view_metadata_drifted(path: str, view: file_state.View) -> bool:
+    if path.startswith("ssh://"):
+        return False
+    prefix = file_state.version_metadata_prefix(view.version)
+    if prefix is None:
+        return False
+    meta = _file_metadata(path)
+    if meta is None:
+        return True
+    return ":".join(str(x) for x in meta) != prefix
 def reset_file_dedup(task_id: str | None = None):
     """Advance the read-dedup generation after context compression.
 
@@ -336,7 +364,7 @@ def _file_version(resolved: str) -> tuple | None:
 
 def _note_read_coverage(
     task_data: dict,
-    resolved: str,
+    resolved: str | SSHFileKey,
     version: tuple,
     start: int,
     end: int,

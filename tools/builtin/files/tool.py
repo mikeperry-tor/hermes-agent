@@ -9,6 +9,7 @@ staleness state).
 import base64
 import binascii
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -30,7 +31,7 @@ from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.builtin.files.result_paths import ResultPaths
 from tools.skill_provenance import is_background_review
-from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.operations import SSHPathState, ShellFileOperations
 from tools.builtin.files.search import PreviewMatch
 from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
@@ -43,17 +44,18 @@ from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from agent.redaction.cut import CUT_LINE_MARK, seal
 from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
-    _resolve_path_for_task)
+    _anchor_ssh_path, _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir,
+    _resolve_entry_for_task, _resolve_path_for_task, uses_ssh_for_task)
 from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _approval_required_write_refusal, _check_binary_document_write,
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
     _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
 from tools.builtin.files.tracking import (
-    _bump_consecutive, _cap_read_tracker_data,
+    SSHFileKey, _bump_consecutive, _cap_read_tracker_data,
     _check_not_found_cache, _dedup_lookup, _dedup_version,
     _file_metadata, _file_version, _invalidate_dedup_for_path, _is_unchanged, _on_host,
     _mark_verification_stale, _note_read_coverage, _note_read_served, _patch_failure_lock,
+    _programmatic_read,
     _patch_failure_tracker, _read_tracker, _read_tracker_lock, _record_not_found,
     _record_patch_failure, _reset_patch_failures, _task_data, is_programmatic_read)
 
@@ -473,7 +475,8 @@ def _special_file_kind(path) -> str | None:
 
 
 def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task_id: str,
-                             tail: int | None = None) -> str | None:
+                             file_ops: ShellFileOperations, *, ssh_state: SSHPathState | None = None,
+                             ssh_secret_file: bool = False, tail: int | None = None) -> str | None:
     """Render an extractable document (.docx/.xlsx/.pdf/...) as paginated text.
 
     Returns the JSON result, a tool_error for an actionable extraction failure
@@ -495,7 +498,6 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     wrapped, wrap_width = False, 0
     if not (archived or is_extractable_document(str(_resolved))):
         return None
-    file_ops = _get_file_ops(task_id)
     if archived and (sync_manager := getattr(getattr(file_ops, "env", None), "_sync_manager", None)) is not None:
         # A file-synced sandbox gets new cache files on its next (rate-limited) sync; an archive written since
         # must be there before this read, or the model is told it expired.
@@ -503,13 +505,23 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
             sync_manager.sync(force=True)
         except Exception:  # health: allow BLE001 -- a failed push leaves the read to report what the sandbox has
             logger.debug("Archive sync before read failed for %s", path, exc_info=True)
+        else:
+            if ssh_state is not None:
+                refreshed = _validated_ssh_read_state(file_ops, ssh_state.path)
+                if refreshed.path != ssh_state.path:
+                    return tool_error(f"'{path}' changed during archive sync. Read it again.")
+                ssh_state = refreshed
+                ssh_secret_file |= refreshed.secret_file
     # The sandbox resolves its own ``~`` and cwd: _resolved expanded them with the host's, so a sandbox
     # gets the path as the model gave it, like the ordinary read in read_file_tool.
     byte_path = str(_resolved) if _file_ops_uses_host_paths(file_ops) else path
     try:
-        binary = file_ops.read_file_bytes(byte_path, max_bytes=MAX_DOCUMENT_BYTES)
-        if binary._not_regular and (listing := _remote_directory_listing(path, task_id)):
-            return listing
+        if ssh_state is None:
+            binary = file_ops.read_file_bytes(byte_path, max_bytes=MAX_DOCUMENT_BYTES)
+            if binary._not_regular and (listing := _remote_directory_listing(path, task_id)):
+                return listing
+        else:
+            binary = file_ops.read_inspected_ssh_bytes(ssh_state, MAX_DOCUMENT_BYTES)
         if binary.error or binary.base64_content is None:
             raise ExtractionError(binary.error or "Document bytes unavailable")
         document_bytes = base64.b64decode(binary.base64_content, validate=True)
@@ -562,13 +574,15 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         _apply_char_budget(result_dict, result_dict["content"], offset, total_lines, max_chars)
     if result_dict["content"]:
         rendered = result_dict["content"]
-        result_dict["content"] = _redact_page(rendered, numbered, cut_lines, offset, _is_secret_file_arg(str(_resolved)))
+        result_dict["content"] = _redact_page(
+            rendered, numbered, cut_lines, offset,
+            ssh_secret_file if ssh_state is not None else _is_secret_file_arg(str(_resolved)))
         redacted = result_dict["content"] != rendered
     else:
         redacted = False
     result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read(),
                                        offset=offset, limit=limit, total_lines=total_lines))
-    if (offset == 1 and not result_dict["truncated"] and not redacted
+    if (ssh_state is None and offset == 1 and not result_dict["truncated"] and not redacted
             and not truncated_lines and not result_dict.get("truncated_lines")):
         # SQLite gets UNKNOWN: hashing opens and closes a descriptor, which drops this
         # process's own locks on a database it has open (#162877).
@@ -643,34 +657,48 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
                             redacted: bool = False, end_line: int | None = None,
                             total_lines=None, version_before=None, snapshot=None,
                             uses_host: bool = True, content: str | None = None,
-                            continuation: dict | None = None) -> int:
+                            continuation: dict | None = None,
+                            ssh_key: SSHFileKey | None = None,
+                            repeat_version=None) -> int:
     """Bookkeeping after a real (non-stub) read; returns the consecutive-read count."""
     ledger = file_state.get_ledger()
-    snap = (snapshot or _file_version(resolved_str)) if (uses_host and version_before is not None) else None
-    stable = snap is not None and snap[:-1] == version_before == _file_metadata(resolved_str)
+    if ssh_key is not None:
+        if _programmatic_read.get():
+            return 1
+        snap = snapshot
+        stable = snap is not None and snap[:-1] == version_before
+        ledger_path = ssh_key.ledger_path()
+    else:
+        snap = (snapshot or _file_version(resolved_str)) if (uses_host and version_before is not None) else None
+        stable = snap is not None and snap[:-1] == version_before == _file_metadata(resolved_str)
+        ledger_path = resolved_str
     ledger_version = file_state.version_from_snapshot(snap) if snap is not None else file_state.UNKNOWN
+    tracked_path = ssh_key or resolved_str
     complete = False
     with _read_tracker_lock:
-        count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit, content, continuation)
+        count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit,
+                                         content, continuation, version=repeat_version)
         task_data["read_history"].add((path, offset, limit))
         if stable and snap is not None and count < 4:
-            dedup[dedup_key] = _dedup_version(snap)
-            complete = ledger.has_complete_view(task_id, resolved_str, ledger_version)
+            dedup[dedup_key] = version_before if ssh_key is not None else _dedup_version(snap)
+            complete = ledger.has_complete_view(task_id, ledger_path, ledger_version)
             if not complete:
                 complete = not partial
                 if partial and end_line is not None:
                     complete, redacted = _note_read_coverage(
-                        task_data, resolved_str, snap, offset, end_line, total_lines, redacted)
+                        task_data, tracked_path, snap, offset, end_line, total_lines, redacted)
                 complete = complete and not redacted
-        elif not uses_host:
+        elif ssh_key is None and not uses_host:
             complete = not partial and not redacted
         if not stable or count >= 4:
             task_data["dedup"].pop(dedup_key, None)
             task_data["dedup_generation_reads"].discard(dedup_key)
         _cap_read_tracker_data(task_data)
 
-    if ledger_version != file_state.UNKNOWN or not uses_host:
-        ledger.saw(task_id, resolved_str, ledger_version, complete=complete)
+    if ledger_version != file_state.UNKNOWN or (ssh_key is None and not uses_host):
+        ledger.saw(task_id, ledger_path, ledger_version, complete=complete)
+    if ssh_key is not None:
+        return count
 
     if complete and uses_host:
         try:
@@ -718,15 +746,17 @@ def _remote_directory_listing(path: str, task_id: str) -> str | None:
     return None if listing is None else json.dumps(listing, ensure_ascii=False)
 
 
-def _unread_reply(result, result_dict: dict, path: str, resolved_str: str, task_id: str) -> str | None:
+def _unread_reply(result, result_dict: dict, path: str, resolved_str: str, task_id: str,
+                  *, ssh_path: bool = False) -> str | None:
     """The whole answer when the read produced no text page: a remote folder's listing, a failure or a
     binary file. None for an ordinary page. A failed read cannot establish whole-file knowledge."""
-    if result._not_regular and (listing := _remote_directory_listing(path, task_id)):
+    if not ssh_path and result._not_regular and (listing := _remote_directory_listing(path, task_id)):
         return listing
     err = result_dict.get("error") or ""
     if isinstance(err, str) and err.startswith("File not found:"):
         result_dict.update(expired_archive_fields(path))
-        _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
+        if not ssh_path:
+            _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
     if err or result_dict.get("is_binary"):
         return json.dumps(result_dict, ensure_ascii=False)
     return None
@@ -751,6 +781,115 @@ def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
     return offset, result, before, data, key
 
 
+def _validated_ssh_read_state(file_ops: ShellFileOperations, input_path: str) -> SSHPathState:
+    if error := get_read_block_error(input_path, ssh_path=True):
+        raise ValueError(error)
+    inspected = file_ops.inspect_ssh_path(input_path, protect_read=True)
+    if inspected.read_denied:
+        raise ValueError(f"Cannot read '{input_path}' because it targets a protected Hermes file on SSH.")
+    if error := get_read_block_error(inspected.path, ssh_path=True):
+        raise ValueError(error)
+    if inspected.kind == "special":
+        raise ValueError(f"Cannot read '{input_path}': this is a special file in the SSH filesystem.")
+    return inspected
+
+
+def _get_ssh_file_ops(task_id: str) -> ShellFileOperations:
+    from terminal_backends.ssh import SSHEnvironment  # health: allow PLC0415 -- lazy import avoids loading SSH backend for local tasks
+
+    file_ops = _get_file_ops(task_id)
+    if not isinstance(file_ops.env, SSHEnvironment):
+        raise ValueError("The file tools could not confirm the selected SSH backend.")
+    return file_ops
+
+
+def _prepare_read_target(path: str, task_id: str):
+    if uses_ssh_for_task(task_id):
+        file_ops = _get_ssh_file_ops(task_id)
+        input_path = _anchor_ssh_path(path, task_id)
+        inspected = _validated_ssh_read_state(file_ops, input_path)
+        variant = None
+        if inspected.kind == "absent" and (variant := file_ops._unicode_variant_match(inspected.path, ssh_path=True)):
+            inspected = _validated_ssh_read_state(file_ops, variant)
+        resolved = PurePosixPath(inspected.path)
+        secret_file = (
+            inspected.secret_file
+            or _is_secret_file_arg(str(resolved), ssh_path=True)
+            or _is_secret_file_arg(input_path, ssh_path=True)
+        )
+        return file_ops, resolved, inspected, variant, secret_file, None
+
+    device_base, unanchored = _read_device_base(path, task_id)
+    if _is_blocked_device(path, base_dir=device_base):
+        return None, None, None, None, False, tool_error(
+            f"Cannot read '{path}': this is a device file that would "
+            "block or produce infinite output.")
+
+    resolved = PurePosixPath(path) if unanchored else _resolve_path_for_task(path, task_id)
+    file_ops = _get_file_ops(task_id)
+    # A read on a FIFO/socket blocks until the exec timeout: a self-shipped DoS.
+    if _file_ops_uses_host_paths(file_ops):
+        kind = _special_file_kind(resolved)
+        if kind is not None:
+            return None, None, None, None, False, json.dumps({
+                "success": False,
+                "note": (
+                    f"'{path}' is {kind}, not a regular file — reading "
+                    "it would block indefinitely, so no read was "
+                    "attempted. Use terminal utilities if you need to "
+                    "interact with it.")})
+    # Hermes internal denylist (prompt injection via catalog metadata,
+    # credential stores). Runs BEFORE document extraction so a
+    # protected SQLite store (state.db) cannot be read through the extractor. Pass the RESOLVED path: the denylist's own
+    # resolve() uses the process cwd and would miss a relative "auth.json".
+    if refused_or_listed := _denied_or_directory_listing(resolved, task_id):
+        return None, None, None, None, False, refused_or_listed
+    return file_ops, resolved, None, None, False, None
+
+
+def _read_inspected_ssh_once(file_ops: ShellFileOperations, path: str,
+                             offset: int, limit: int, inspected: SSHPathState,
+                             variant: str | None):
+    result = file_ops.read_inspected_ssh_file(inspected, offset, limit)
+    if result.similar_files:
+        safe_suggestions = []
+        for candidate in result.similar_files:
+            try:
+                suggested = _validated_ssh_read_state(file_ops, candidate)
+            except ValueError:
+                continue
+            if suggested.kind != "absent":
+                safe_suggestions.append(candidate)
+        result.similar_files = safe_suggestions
+    if variant and result.error is None:
+        variant_hint = f"Resolved '{path}' to the Unicode-equivalent SSH path '{variant}'."
+        result.hint = f"{variant_hint} {result.hint}" if result.hint else variant_hint
+    return result
+
+
+def _read_ssh_page(file_ops: ShellFileOperations, resolved_str: str, path: str,
+                   task_id: str, offset: int, limit: int, tail: int | None,
+                   inspected: SSHPathState, variant: str | None):
+    if tail is not None:
+        offset = tail_start(file_ops.read_inspected_ssh_file(inspected, 1, 1).total_lines, tail, offset)
+    ssh_key = SSHFileKey.for_backend(file_ops.env, resolved_str)
+    dedup_key = (ssh_key, offset, limit)
+    task_data, cached_version, content_served_in_generation = _dedup_lookup(task_id, dedup_key)
+    version_before = inspected.metadata
+    if (cached_version is not None and not is_background_review()
+            and version_before == cached_version and content_served_in_generation):
+        return offset, None, version_before, task_data, dedup_key
+    result = _read_inspected_ssh_once(file_ops, path, offset, limit, inspected, variant)
+    if tail is not None and not result.error:
+        settled = tail_start(result.total_lines, tail, offset)
+        if settled != offset:
+            retry = _read_inspected_ssh_once(file_ops, path, settled, limit, inspected, variant)
+            if not retry.error and not retry.is_binary and tail_start(retry.total_lines, tail, settled) != settled:
+                raise ValueError("File changed during tail read; retry with the same negative offset.")
+            offset, result = settled, retry
+    return offset, result, version_before, task_data, (ssh_key, offset, limit)
+
+
 def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
     """Read a file with pagination and line numbers.
 
@@ -772,37 +911,12 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if nt_err:
             return tool_error(nt_err)
         path = _hosted_tilde(path, task_id)  # a hosted read sends the path as given: ``~`` is the sandbox's home
-
-        device_base, unanchored = _read_device_base(path, task_id)
-        if _is_blocked_device(path, base_dir=device_base):
-            return tool_error(
-                f"Cannot read '{path}': this is a device file that would "
-                "block or produce infinite output.")
-
-        _resolved = PurePosixPath(path) if unanchored else _resolve_path_for_task(path, task_id)
-
-        # A read on a FIFO/socket blocks until the exec timeout: a self-shipped DoS.
-        if _file_ops_uses_host_paths(_get_file_ops(task_id)):
-            _resolved = current_archive_path(path, _resolved)  # the guards below check the file really read
-            kind = _special_file_kind(_resolved)
-            if kind is not None:
-                return json.dumps({
-                    "success": False,
-                    "note": (
-                        f"'{path}' is {kind}, not a regular file — reading "
-                        "it would block indefinitely, so no read was "
-                        "attempted. Use terminal utilities if you need to "
-                        "interact with it.")})
-
-        # Hermes internal denylist (prompt injection via catalog metadata,
-        # credential stores). Runs BEFORE document extraction so a
-        # protected SQLite store (state.db) cannot be read through the extractor. Pass the RESOLVED path: the denylist's own
-        # resolve() uses the process cwd and would miss a relative "auth.json".
-        refused_or_listed = _denied_or_directory_listing(_resolved, task_id)
-        if refused_or_listed is not None:
-            return refused_or_listed
-
-        extracted = _read_extracted_document(path, _resolved, offset, limit, task_id, tail=tail)
+        file_ops, _resolved, inspected, variant, ssh_secret_file, early = _prepare_read_target(path, task_id)
+        if early is not None:
+            return early
+        ssh_path = inspected is not None
+        extracted = _read_extracted_document(path, _resolved, offset, limit, task_id, file_ops,
+                                            ssh_state=inspected, ssh_secret_file=ssh_secret_file, tail=tail)
         if extracted is not None:
             return extracted
 
@@ -814,19 +928,23 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                 "Use vision_analyze for images, or terminal to inspect binary files.")
 
         resolved_str = str(_resolved)
-        cached_not_found = _check_not_found_cache("read", resolved_str, task_id)
+        cached_not_found = None if ssh_path else _check_not_found_cache("read", resolved_str, task_id)
         if cached_not_found is not None:
             return cached_not_found
-        file_ops = _get_file_ops(task_id)
-        offset, result, version_before, task_data, dedup_key = _read_page(
-            file_ops, resolved_str, path, task_id, offset, limit, tail)
+        if ssh_path:
+            offset, result, version_before, task_data, dedup_key = _read_ssh_page(
+                file_ops, resolved_str, path, task_id, offset, limit, tail, inspected, variant)
+        else:
+            offset, result, version_before, task_data, dedup_key = _read_page(
+                file_ops, resolved_str, path, task_id, offset, limit, tail)
         if result is None:
             return _dedup_stub_or_block(task_data, dedup_key, path)
         result_dict = result.to_dict()
 
-        early = _unread_reply(result, result_dict, path, resolved_str, task_id)
+        early = _unread_reply(result, result_dict, path, resolved_str, task_id, ssh_path=ssh_path)
         if early is not None:
             return early
+        snapshot = getattr(result, "_snapshot", None)
 
         # Char budget on the FORMATTED content (what enters context), BEFORE
         # redaction (skip the regex pass on huge content); truncate gracefully
@@ -842,8 +960,9 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         redacted = False
         if result.content:
             unredacted = result.content
+            secret_file = ssh_secret_file if ssh_path else _is_secret_file_arg(resolved_str)
             result.content = _redact_page(
-                unredacted, uncut, getattr(result, "_cut_lines", {}), offset, _is_secret_file_arg(resolved_str))
+                unredacted, uncut, getattr(result, "_cut_lines", {}), offset, secret_file)
             redacted = result.content != unredacted
             result_dict["content"] = result.content
         result_dict.update(cell_read_fields(result.content, is_programmatic_read(),
@@ -872,14 +991,18 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
             if isinstance(total_lines, int) and total_lines > 0:
                 end_line = min(end_line, total_lines)
         cont = _read_continuation(result_dict, offset, end_line)
+        ssh_key = dedup_key[0] if isinstance(dedup_key[0], SSHFileKey) else None
+        repeat_version = None
+        if ssh_key is not None:
+            repeat_version = snapshot or (version_before, hashlib.sha256((result.content or "").encode()).digest())
         count = _record_successful_read(task_data, task_id, path, resolved_str, offset, limit,
                                         dedup_key, partial=(offset > 1) or bool(result_dict.get("truncated")),
                                         redacted=redacted or bool(result_dict.get("truncated_lines")),
                                         end_line=end_line, total_lines=total_lines,
                                         version_before=version_before,
-                                        snapshot=getattr(result, "_snapshot", None),
-                                        uses_host=_file_ops_uses_host_paths(file_ops),
-                                        content=result.content, continuation=cont)
+                                        snapshot=snapshot, uses_host=_file_ops_uses_host_paths(file_ops),
+                                        content=result.content, continuation=cont,
+                                        ssh_key=ssh_key, repeat_version=repeat_version)
         if count >= 4:
             return tool_error(
                 f"BLOCKED: You have read this exact file region {count} times in a row. "
