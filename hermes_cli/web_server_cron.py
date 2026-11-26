@@ -58,6 +58,10 @@ def _normalize_dashboard_cron_script(value: Any, profile_home: Path) -> Optional
     text = _cron_optional_text(value)
     if not text:
         return None
+    from hermes_cli.main_resume_args import uses_managed_executor
+    if uses_managed_executor():
+        # The job store inspects this path on the owning profile's executor.
+        return text
     scripts_root = (profile_home / "scripts").resolve()
     raw_path = Path(text).expanduser()
     candidate = raw_path.resolve() if raw_path.is_absolute() else (scripts_root / raw_path).resolve()
