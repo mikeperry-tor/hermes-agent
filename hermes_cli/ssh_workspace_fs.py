@@ -122,7 +122,7 @@ class SshWorkspaceFs:
 
     def sync_skill_files(self) -> None:
         """Refresh executor copies of profile-approved skill files."""
-        from tools.credential_files import iter_skills_files
+        from terminal_backends.credential_files import iter_skills_files
 
         base = self.normalize("~") + "/.hermes"
         pairs = [(entry["host_path"], entry["container_path"]) for entry in iter_skills_files(container_base=base)]
