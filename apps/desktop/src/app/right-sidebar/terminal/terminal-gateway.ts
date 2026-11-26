@@ -3,10 +3,12 @@ import { computed } from 'nanostores'
 
 import type { DesktopConnectionsRegistry, DesktopRegistryConnection } from '@/global'
 import { hostHas } from '@/lib/host-capabilities'
-import { $activeConnectionId, $connectionsRegistry } from '@/store/connections'
+import { isBrowserHostedDesktop } from '@/lib/platform'
+import { $connectionsRegistry } from '@/store/connections'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import { $connection } from '@/store/session'
 
-import { bindTerminalDefaultGateway, forgetRemovedTerminalGateways, type TerminalEntry } from './terminals'
+import { bindTerminalDefaultGateway, browserTerminalGateway, forgetRemovedTerminalGateways, type TerminalEntry } from './terminals'
 
 /** The gateway a terminal tab was opened on. The SSH tunnel is keyed by
  *  (connection, profile); a URL or Cloud gateway's shell is its host terminal. */
@@ -23,8 +25,8 @@ const opensOnOwnHost = (connection: Pick<DesktopRegistryConnection, 'kind'>): bo
 
 /** Where a shell for `connectionId` runs: on that gateway's own host when it
  *  has a shell path (`opensOnOwnHost`), else here, and the tab says so.
- *  Undefined while the registry is unknown (or on a host with none, like the
- *  Webapp), so main keeps routing by the window. */
+ *  In Webapp, This device selects the profile serving the page, independent of
+ *  the active remote connection. */
 export function shellGatewayFor(
   connectionId: null | string | undefined,
   profile: null | string | undefined,
@@ -36,6 +38,10 @@ export function shellGatewayFor(
     return undefined
   }
 
+  if (isBrowserHostedDesktop() && source.kind === 'local') {
+    return { connectionId: LOCAL_CONNECTION_ID, profile: 'current' }
+  }
+
   if (source.kind === 'ssh') {
     return { connectionId: source.id, profile: normalizeProfileKey(profile) }
   }
@@ -45,8 +51,8 @@ export function shellGatewayFor(
 
 /** A new terminal opens on the gateway picked in Sessions. */
 const $defaultTerminalGateway = computed(
-  [$activeConnectionId, $activeGatewayProfile, $connectionsRegistry],
-  shellGatewayFor
+  [$connection, $activeGatewayProfile, $connectionsRegistry],
+  (connection, profile, registry) => browserTerminalGateway() ?? shellGatewayFor(connection?.connectionId, profile, registry)
 )
 
 export const defaultTerminalGateway = () => $defaultTerminalGateway.get()
