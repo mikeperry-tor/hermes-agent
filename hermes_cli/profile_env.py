@@ -133,7 +133,7 @@ def _parse_env_text(text: str) -> dict[str, str]:
     return {name: value for name, value in _dotenv_parser.parse_dotenv_text(text) if value is not None}
 
 
-def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[str, str]:
+def load_env_file(env_path: Path, *, for_overwrite_check: bool = False, strict: bool = False) -> dict[str, str]:
     """THE ``.env`` tokenizer: every reader (profile scope, ``hermes_cli.config.load_env``, the dashboard
     scrub, skill secret capture, managed .env, setup prompts) parses through here so no two boundaries
     disagree on which keys/values a file defines. Dict only — never touches ``os.environ``. The text is
@@ -159,9 +159,15 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
     try:
         with open(env_path, "rb") as handle:
             raw = handle.read()
+    except FileNotFoundError:
+        with _ENV_FILE_CACHE_LOCK:
+            _ENV_FILE_CACHE.pop(key, None)
+        return {}
     except OSError:
         with _ENV_FILE_CACHE_LOCK:
             _ENV_FILE_CACHE.pop(key, None)
+        if strict:
+            raise
         return {}
 
     with _ENV_FILE_CACHE_LOCK:
