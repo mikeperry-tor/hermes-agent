@@ -468,8 +468,30 @@ def _special_file_kind(path) -> str | None:
                 "a special (non-regular) file")
 
 
+def _sync_archive_before_read(
+    path: str, file_ops: ShellFileOperations, ssh_state: SSHPathState | None, ssh_secret_file: bool,
+) -> tuple[SSHPathState | None, bool, str | None]:
+    sync_manager = getattr(getattr(file_ops, "env", None), "_sync_manager", None)
+    if sync_manager is None:
+        return ssh_state, ssh_secret_file, None
+    # A file-synced sandbox gets new cache files on its next (rate-limited) sync; an archive written since
+    # must be there before this read, or the model is told it expired.
+    try:
+        sync_manager.sync(force=True)
+    except Exception:  # health: allow BLE001 -- a failed push leaves the read to report what the sandbox has
+        logger.debug("Archive sync before read failed for %s", path, exc_info=True)
+        return ssh_state, ssh_secret_file, None
+    if ssh_state is not None:
+        refreshed = _validated_ssh_read_state(file_ops, ssh_state.path)
+        if refreshed.path != ssh_state.path:
+            return ssh_state, ssh_secret_file, tool_error(f"'{path}' changed during archive sync. Read it again.")
+        ssh_state = refreshed
+        ssh_secret_file |= refreshed.secret_file
+    return ssh_state, ssh_secret_file, None
+
+
 def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task_id: str,
-                             file_ops: ShellFileOperations, *, ssh_state: SSHPathState | None = None,
+                             file_ops: ShellFileOperations | None = None, *, ssh_state: SSHPathState | None = None,
                              ssh_secret_file: bool = False, tail: int | None = None) -> str | None:
     """Render an extractable document (.docx/.xlsx/.pdf/...) as paginated text.
 
@@ -492,20 +514,13 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     wrapped, wrap_width = False, 0
     if not (archived or is_extractable_document(str(_resolved))):
         return None
-    if archived and (sync_manager := getattr(getattr(file_ops, "env", None), "_sync_manager", None)) is not None:
-        # A file-synced sandbox gets new cache files on its next (rate-limited) sync; an archive written since
-        # must be there before this read, or the model is told it expired.
-        try:
-            sync_manager.sync(force=True)
-        except Exception:  # health: allow BLE001 -- a failed push leaves the read to report what the sandbox has
-            logger.debug("Archive sync before read failed for %s", path, exc_info=True)
-        else:
-            if ssh_state is not None:
-                refreshed = _validated_ssh_read_state(file_ops, ssh_state.path)
-                if refreshed.path != ssh_state.path:
-                    return tool_error(f"'{path}' changed during archive sync. Read it again.")
-                ssh_state = refreshed
-                ssh_secret_file |= refreshed.secret_file
+    if file_ops is None:
+        file_ops = _get_file_ops(task_id)
+    if archived:
+        ssh_state, ssh_secret_file, sync_error = _sync_archive_before_read(
+            path, file_ops, ssh_state, ssh_secret_file)
+        if sync_error is not None:
+            return sync_error
     # The sandbox resolves its own ``~`` and cwd: _resolved expanded them with the host's, so a sandbox
     # gets the path as the model gave it, like the ordinary read in read_file_tool.
     byte_path = str(_resolved) if _file_ops_uses_host_paths(file_ops) else path
