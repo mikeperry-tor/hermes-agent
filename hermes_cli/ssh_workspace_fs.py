@@ -184,7 +184,7 @@ done
 
     def list_project_directory(self, path, roots, hidden_names):
         from hermes_cli.ssh_project_probe import list_project_directory
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
 
         with self._lock:
             return list_project_directory(ShellFileOperations(self._env), path, roots, hidden_names)
@@ -353,7 +353,7 @@ printf '__HERMES_FS_TARGET__:%s\\n' "$(printf '%s' "$real" | base64 | tr -d '\\r
         """Create one directory below its existing executor parent."""
         import json
 
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
         from tools.file_operations_ssh_path import SSH_PATH_STATE
         from tools.file_operations_ssh_write import SSH_WRITE
         from tools.file_tools_ssh_writes import executor_write_policy
@@ -383,7 +383,7 @@ printf '__HERMES_FS_TARGET__:%s\\n' "$(printf '%s' "$real" | base64 | tr -d '\\r
         is_sensitive: Callable[[str], bool], max_bytes: int,
     ) -> tuple[str, int]:
         """Publish an authenticated editor save through the SSH workspace transport."""
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
         from tools.file_operations_ssh_write import (
             SSHWriteConflict, SSHWriteFileTypeError, inspect_ssh_write, publish_ssh_file, ssh_write_snapshot,
         )
@@ -447,7 +447,7 @@ cat > "$tmp" && mv -f "$tmp" "$target"
     def inspect_projects(self, paths, roots, *, git_timeout: float | None = None) -> dict[str, dict]:
         """Inspect candidate project directories using this adapter's SSH connection."""
         from hermes_cli.ssh_project_probe import inspect_projects
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
 
         with self._lock:
             return inspect_projects(ShellFileOperations(self._env), paths, roots, git_timeout=git_timeout)
@@ -458,7 +458,7 @@ cat > "$tmp" && mv -f "$tmp" "$target"
         """Inspect and read a scoped reference using the verified executor entry."""
         from agent.file_safety import get_read_block_error
         from hermes_cli.ssh_project_probe import _under_roots
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
 
         if not _under_roots(path, roots):
             raise SshWorkspaceFsError("EINVAL", "The path is outside the selected SSH workspace.")
@@ -490,14 +490,14 @@ cat > "$tmp" && mv -f "$tmp" "$target"
 
     def reference_git(self, cwd: str, roots: tuple[str, ...], arguments: list[str], limit: int) -> str:
         from hermes_cli.ssh_project_git import git_reference
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
 
         with self._lock:
             return git_reference(ShellFileOperations(self._env), cwd, roots, arguments, limit)
 
     def discover_projects(self, roots, scan_roots, exclusions, *, git_timeout: float):
         from hermes_cli.ssh_project_probe import discover_projects
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
 
         with self._lock:
             return discover_projects(ShellFileOperations(self._env), roots, scan_roots, exclusions, git_timeout=git_timeout)
@@ -540,7 +540,7 @@ exit 1
             raise SshWorkspaceFsError("EINVAL", "Invalid path")
         return cleaned
 
-    def rename(self, path: str, name: str) -> str:
+    def rename(self, path: str, name: str, *, roots: tuple[str, ...] | None = None) -> str:
         """Atomically rename *path* to *name* within its parent directory on the SSH host."""
         source = self._validate_rename_path(path)
         if not isinstance(name, str) or "\x00" in name:
@@ -553,8 +553,14 @@ exit 1
         remote_home = str(getattr(self._env, "_remote_home", "") or "").rstrip("/")
         if source in {"/", remote_home} or destination in {"/", remote_home}:
             raise SshWorkspaceFsError("EINVAL", "Refusing to rename a protected directory")
+        if roots is not None:
+            from hermes_cli.ssh_project_probe import _under_roots
 
-        payload = _ssh_rename_payload(source, destination, remote_home)
+            if (not _under_roots(source, roots) or not _under_roots(destination, roots)
+                    or source in roots or destination in roots):
+                raise SshWorkspaceFsError("EWRITE", "The path is outside the applied SSH workspace roots.")
+
+        payload = _ssh_rename_payload(source, destination, remote_home, roots=roots)
         command = f"python3 -c {shlex.quote(_SSH_RENAME_SCRIPT)}"
         result = self._execute(command, stdin_data=payload)
         if result.get("returncode") != 0 or result.get("stdin_error"):
@@ -584,6 +590,8 @@ sys_denied_files = list(cfg["system_denied_files"])
 sys_denied_dirs = list(cfg["system_denied_dirs"])
 hermes_subpaths = [tuple(p.split("/")) for p in cfg["hermes_protected_subpaths"]]
 max_entries = int(cfg["max_entries"])
+managed_roots = cfg.get("roots")
+real_roots = [os.path.realpath(r) for r in managed_roots if os.path.isdir(r)] if managed_roots is not None else None
 linux_sys_nr = {
     "x86_64": 316, "amd64": 316, "aarch64": 276, "arm64": 276,
     "riscv64": 276, "i386": 353, "i686": 353, "armv7l": 382,
@@ -639,6 +647,9 @@ def is_protected_root(p):
 def check_pair(raw_p, resolved_p):
     if is_protected_root(raw_p) or is_protected_root(resolved_p):
         fail("EINVAL")
+    if real_roots is not None:
+        if not any(under(resolved_p, r) for r in real_roots) or any(k(resolved_p) == k(r) for r in real_roots):
+            fail("EWRITE")
     if is_sensitive(raw_p) or is_sensitive(resolved_p):
         fail("EACCES")
 
@@ -654,6 +665,8 @@ if not os.path.lexists(src):
     fail("ENOENT")
 
 real_parent = os.path.realpath(parent)
+if real_roots is not None and not any(under(real_parent, r) for r in real_roots):
+    fail("EWRITE")
 footprint = [src]
 if os.path.isdir(src) and not os.path.islink(src):
     def _walk_err(e):
@@ -748,7 +761,9 @@ if not done:
 """.strip()
 
 
-def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
+def _ssh_rename_payload(
+    source: str, destination: str, remote_home: str, *, roots: tuple[str, ...] | None = None,
+) -> str:
     from agent.file_safety import (
         GOOGLE_WORKSPACE_CREDENTIAL_FILES,
         HOME_CREDENTIAL_DIRS,
@@ -801,6 +816,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
             "system_denied_dirs": ["/etc/sudoers.d", "/etc/systemd"],
             "hermes_protected_subpaths": hermes_subpaths,
             "max_entries": 10_000,
+            "roots": list(roots) if roots is not None else None,
         }
     )
 
