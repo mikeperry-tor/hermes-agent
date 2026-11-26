@@ -159,7 +159,7 @@ class SubdirectoryHintTracker:
         # tool results later — cron jobs relaying exact stdout leaked them to chat (#9441).
         from tools.context import host_feature_enabled
         from hermes_cli.main_resume_args import uses_managed_executor
-        self._managed = uses_managed_executor()
+        self._managed = False
         if not host_feature_enabled("subdirectory_hints"):
             # Hosted: the working dir names the agent's sandbox. Nothing is resolved or read here.
             self.enabled, self.working_dir, self._home_is_working_dir = False, Path(working_dir or "/"), True
@@ -167,6 +167,7 @@ class SubdirectoryHintTracker:
             self._loaded_digests = set()
             return
         self.enabled = enabled
+        self._managed = uses_managed_executor()
         if self._managed:
             self._reset_executor_directory(working_dir or "/")
             return

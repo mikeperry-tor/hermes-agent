@@ -35611,6 +35611,18 @@
             "title": "Isgit",
             "type": "boolean"
           },
+          "workspace_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Available"
+          },
           "sessions": {
             "items": {
               "$ref": "#/components/schemas/ProjectTreeSession"
@@ -35710,6 +35722,18 @@
             ],
             "default": null,
             "title": "Folders"
+          },
+          "workspace_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Available"
           },
           "sessionCount": {
             "default": 0,
@@ -35821,6 +35845,18 @@
             ],
             "default": null,
             "title": "Path"
+          },
+          "workspace_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Available"
           },
           "groups": {
             "items": {
@@ -36153,6 +36189,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "workspace_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Available"
           }
         },
         "required": [
@@ -36543,6 +36591,18 @@
             "default": "",
             "title": "Branch",
             "type": "string"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Available"
           }
         },
         "required": [
