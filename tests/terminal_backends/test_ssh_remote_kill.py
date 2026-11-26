@@ -62,6 +62,7 @@ def env(tmp_path, monkeypatch):
     env.host, env.user, env.port, env.key_path = "remote.example", "alice", 22, ""
     env.control_socket = tmp_path / "control.sock"
     env._sync_manager = None
+    env._file_transport = False
     env._pending_remote_kills = []
     env._snapshot_ready = True  # sourcing a missing snapshot is a no-op; avoids a login shell
     return env

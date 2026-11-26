@@ -1411,6 +1411,9 @@ def _build_skills_system_prompt_inner(
     # Skill files are part of the key: another process (a hub install in a second terminal, the curator
     # inside the gateway, a git pull of an external dir) never clears this process's LRU, so a key of
     # config alone served the pre-change index to every running session until restart (#92313).
+    from agent.ssh_project_skills import project_skill_metadata
+
+    executor_rows = project_skill_metadata()
     manifest = _build_skills_manifest(skills_dir)
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
     extra_manifests = [(t, d, _build_skills_manifest(d)) for t, d in extra_roots]
@@ -1436,7 +1439,7 @@ def _build_skills_system_prompt_inner(
         _BOOT_HEADERS.clear()
         cached = _SKILLS_PROMPT_CACHE.get(cache_key)
     # Detectors run outside the lock (the kanban one reads config).
-    if cached is not None and not cached[1] and all(
+    if not executor_rows and cached is not None and not cached[1] and all(
             skill_matches_environment({"environments": list(tags)}) == verdict for tags, verdict in cached[2]):
         with _SKILLS_PROMPT_CACHE_LOCK:
             if cache_key in _SKILLS_PROMPT_CACHE:
@@ -1483,6 +1486,12 @@ def _build_skills_system_prompt_inner(
     for tier, root, root_manifest in extra_manifests:
         if tier == TIER_PROJECT:
             rows += scan_extra(tier, root, root_manifest)
+    rows += [
+        ({**_build_snapshot_entry(file, root, metadata, extract_skill_description(metadata)),
+          "tier": TIER_PROJECT, "root": root, "executor_project": True},
+         skill_matches_platform(metadata) and skill_matches_environment(metadata) and skill_matches_apps(metadata))
+        for root, file, metadata in executor_rows
+    ]
     rows += [({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok) for entry, ok in candidates]
     for tier, root, root_manifest in extra_manifests:
         if tier != TIER_PROJECT:
@@ -1527,6 +1536,8 @@ def _build_skills_system_prompt_inner(
 
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
     result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
+    if executor_rows:
+        return result
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
     if not consistent:
         logger.debug("Skills changed while the index was built; not caching it")
