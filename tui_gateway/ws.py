@@ -15,7 +15,6 @@ import logging
 import socket
 import threading
 import time
-from dataclasses import dataclass
 from typing import Any, Callable
 
 from tui_gateway import server
