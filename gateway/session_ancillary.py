@@ -176,7 +176,11 @@ async def attach_file(connection, ref, params):
     source = authority.sessions[ref.session_id].source
     policy = policy_for_source(authority.runner, source)
     # The staging helpers are bound onto the sidecar module's globals (method_ctx.bind_module).
+    from hermes_cli.main_resume_args import uses_managed_executor
     from tui_gateway import server
+    managed = uses_managed_executor()
+    if managed and params.get('path') and not (connection.native_owner or staged_upload or params.get('data_url')):
+        raise AuthorityRefusal('permission_denied')
 
     def stage():
         if policy is None:
@@ -187,12 +191,14 @@ async def attach_file(connection, ref, params):
             # Only the receipt is read: a supplied path/data_url never stands in for a missing upload.
             return server._stage_browser_file_attachment(session, staged_upload, params.get('name', ''))
         return server._stage_session_file_attachment(
-            session, raw_path=params.get('path', ''), data_url=params.get('data_url', ''),
+            session, raw_path=("" if managed and not connection.native_owner else params.get('path', '')),
+            data_url=params.get('data_url', ''),
             name=params.get('name', ''))
     from tui_gateway.prompt_attachments import AttachmentReadPermissionError
     try:
         cwd = policy.cwd if policy is not None else await asyncio.to_thread(_messaging_attachment_cwd, authority, source)
-        session = {'cwd': cwd, 'profile_home': authority.profile_id}
+        session = {'cwd': cwd, 'profile_home': authority.profile_id,
+                   **({'executor_attachment_session': ref.session_id} if managed else {})}
         stored, uploaded = await asyncio.to_thread(stage)
     except AuthorityRefusal:
         raise
@@ -209,7 +215,8 @@ async def attach_file(connection, ref, params):
     # A lane's workspace is its live terminal cwd, not a frozen launch cwd: a relative ref names
     # another file once that moves, an absolute one is refused by the expansion instead.
     ref_path = server._attachment_ref_path(session, stored) if policy is not None else str(stored)
-    return {'attached': True, 'name': stored.name, 'path': str(stored), 'ref_path': ref_path,
+    name = stored.name.split('-', 1)[1] if managed else stored.name
+    return {'attached': True, 'name': name, 'path': str(stored), 'ref_path': ref_path,
             'ref_text': f'@file:{server._format_ref_value(ref_path)}', 'uploaded': uploaded}
 
 
