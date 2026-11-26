@@ -451,6 +451,24 @@ function handlePagerKey(ch: string, key: Key, pagerPageSize: number) {
   }
 }
 
+function interruptActiveWork(
+  actions: InputHandlerActions,
+  gateway: GatewayServices,
+  sid: string,
+  options?: { userStop?: boolean }
+): void {
+  if (actions.cancelShell?.()) {
+    return
+  }
+
+  turnController.interruptTurn({
+    appendMessage: actions.appendMessage,
+    gw: gateway.gw,
+    sid,
+    sys: actions.sys
+  }, options)
+}
+
 export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
   const { actions, composer, gateway, terminal, voice, wheelStep } = ctx
   const { actions: cActions, refs: cRefs, state: cState } = composer
@@ -981,12 +999,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       }
 
       if (ctrlC === 'interrupt' && live.sid) {
-        return turnController.interruptTurn({
-          appendMessage: actions.appendMessage,
-          gw: gateway.gw,
-          sid: live.sid,
-          sys: actions.sys
-        }, { userStop: true })
+        return interruptActiveWork(actions, gateway, live.sid, { userStop: true })
       }
 
       // An armed edit whose text was erased: this press cancels it and never exits.
