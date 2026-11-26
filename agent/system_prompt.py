@@ -33,6 +33,7 @@ from agent.prompt_builder import (
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
 from agent.tool_snapshot import undo_tool_refresh
+from tools.context import host_feature_enabled
 from tools.skill_revocation import installed_notices, refresh_in_background
 from session_rules.media import spillover_names_in_text
 from tools.results import get_spillover_dir
@@ -99,8 +100,12 @@ def _plugin_session_info(agent: Any) -> dict[str, str]:
         from agent.runtime_cwd import scope_terminal_cwd
         from hermes_cli.main_resume_args import uses_managed_executor, requested_executor_project
 
-        cwd = ((scope_terminal_cwd() or requested_executor_project() or "/workspace") if uses_managed_executor()
-               else str(resolve_context_cwd() or ""))
+        if not host_feature_enabled("workspace_snapshot"):
+            cwd = ""
+        elif uses_managed_executor():
+            cwd = scope_terminal_cwd() or requested_executor_project() or "/workspace"
+        else:
+            cwd = str(resolve_context_cwd() or "")
     except Exception:
         cwd = ""
     info = {k: str(getattr(agent, k, None) or "") for k in ("session_id", "model", "provider", "platform")}
@@ -815,6 +820,9 @@ def _coding_parts(agent: Any) -> tuple[list[str], list[str], list[str]]:
         if not agent.valid_tool_names:
             return [], [], []
         from hermes_cli.main_resume_args import uses_managed_executor
+        if not host_feature_enabled("workspace_snapshot"):
+            return coding_system_prompt_parts(platform=agent.platform, model=agent.model,
+                                              valid_tool_names=agent.valid_tool_names)
         if uses_managed_executor():
             return _executor_coding_parts(agent)
         cwd = resolve_context_cwd()
@@ -876,7 +884,7 @@ def _context_files_part(agent: Any, ctx_len: Optional[int], soul_loaded: bool) -
     IS the user's shell cwd. Desktop launch artifacts skip the session cwd but
     still honor the profile-scoped TERMINAL_CWD; without one, the fallback guard
     can reject Hermes's bundled AGENTS.md."""
-    if agent.skip_context_files:
+    if agent.skip_context_files or not host_feature_enabled("context_files"):
         return []
     from hermes_cli.main_resume_args import uses_managed_executor
     launch_artifact = getattr(agent, "_context_cwd_is_launch_artifact", False)
