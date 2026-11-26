@@ -403,6 +403,13 @@ def _active_profile_line(agent: Any) -> str:
     otherwise print "default" for a bot profile)."""
     _agent_home_path = _agent_home(agent)
     active_profile = _active_profile_name(agent, _ambient_file_safety_profile_name)
+    from hermes_cli.main_resume_args import uses_managed_executor  # health: allow PLC0415 -- lazy to avoid agent -> hermes_cli import cycle
+    if uses_managed_executor():
+        return (
+            f"Active Hermes profile: {active_profile}. Each profile has its own "
+            "skills, plugins, cron jobs, and memories. Do not modify another "
+            "profile's state unless the user explicitly directs you to."
+        )
     if active_profile == "default":
         # With an explicit agent home, the default profile's data lives at the
         # ROOT (get_hermes_home() on a bound profile session is the PROFILE dir).

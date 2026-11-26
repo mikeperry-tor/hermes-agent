@@ -175,11 +175,22 @@ class SSHEnvironment(BaseEnvironment):
             self._prefer_nonlogin = True
             return
         if sync_files:
+            from hermes_cli.main_resume_args import uses_managed_executor  # health: allow PLC0415 -- avoid terminal_backends -> hermes_cli import cycle
+
+            base = f"{self._remote_home}/.hermes"
+            upload_only = (
+                tuple(f"{base}/{part}" for part in (
+                    "skills", "external_skills", "project_skills",
+                    "cache", "images", "attachments", "composer-pastes",
+                ))
+                if uses_managed_executor() else ()
+            )
             self._ensure_remote_dirs()
             self._sync_manager = FileSyncManager(
-                get_files_fn=lambda: iter_sync_files(f"{self._remote_home}/.hermes"),
+                get_files_fn=lambda: iter_sync_files(base),
                 upload_fn=self._scp_upload, delete_fn=self._ssh_delete,
-                bulk_upload_fn=self._ssh_bulk_upload, bulk_download_fn=self._ssh_bulk_download)
+                bulk_upload_fn=self._ssh_bulk_upload, bulk_download_fn=self._ssh_bulk_download,
+                upload_only_remote_roots=upload_only)
             self._sync_manager.sync(force=True)
         self.init_session()
 
@@ -394,6 +405,8 @@ class SSHEnvironment(BaseEnvironment):
         scope are unset remotely so a shared host cannot serve another profile's value."""
         if self._file_transport:
             return _popen_bash(self._build_ssh_command() + bash_argv(shlex.quote(cmd_string), False), stdin_data)
+        if self._sync_manager is not None and ".hermes/cache" in cmd_string:
+            self._sync_manager.sync(force=True)
         values, unset_names = (
             resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
             if getattr(self, "_passthrough_env", True) else ({}, set())

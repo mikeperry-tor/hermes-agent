@@ -936,10 +936,15 @@ class ShellFileOperations(FileOperations):
     def _ssh_file_value(self, expression: str):
         return json.loads(self._framed_ssh_file_output(SSH_PATH_STATE + f"\nprint(json.dumps({expression}))\n"))
 
+    def _force_sync_cache_paths(self, *paths: str) -> None:
+        sm = getattr(self.env, "_sync_manager", None)
+        if sm is not None and any(isinstance(p, str) and ".hermes/cache" in p for p in paths): sm.sync(force=True)
+
     def inspect_ssh_path(self, path: str, *, protect_read: bool = False) -> SSHPathState:
         """Resolve and inspect a path in the SSH filesystem before a guarded operation."""
         if not path.startswith(("/", "~")):
             raise ValueError("Cannot determine the absolute SSH path. Use an absolute executor path.")
+        self._force_sync_cache_paths(path)
         protected = ssh_read_protected_entries() if protect_read else None
         try:
             resolved, kind, info, denied, secret = self._ssh_file_value(f"inspect_path({path!r}, {protected!r})")
@@ -1978,8 +1983,8 @@ class ShellFileOperations(FileOperations):
     def search_ssh(self, pattern: str, path: str, target: str, file_glob: str | None,
                    limit: int, offset: int, output_mode: str, context: int,
                    order: str, alternatives: tuple[str, ...] = ()) -> SearchResult:
-        return run_ssh_search(self, pattern, path, target, file_glob, limit, offset, output_mode, context, order,
-                              alternatives)
+        self._force_sync_cache_paths(path, *alternatives)
+        return run_ssh_search(self, pattern, path, target, file_glob, limit, offset, output_mode, context, order, alternatives)
 
     def search(self, pattern: str, path: str = ".", target: str = "content",
                file_glob: Optional[str] = None, limit: int = 50, offset: int = 0,

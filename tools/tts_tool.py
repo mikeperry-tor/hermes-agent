@@ -419,10 +419,15 @@ def _text_to_speech_single(
         file_str, voice_compatible = _finalize_voice_delivery(
             file_str, provider, command_provider_config, want_opus)
         logger.info("TTS audio saved: %s (%s bytes, provider: %s)", file_str, f"{os.path.getsize(file_str):,}", provider)
-        return json.dumps({
+        payload = {
             "success": True, "file_path": file_str, "media_tag": _media_tag([file_str], voice_compatible),
             "provider": provider, "voice_compatible": voice_compatible,
-        }, ensure_ascii=False)
+        }
+        from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- lazy to avoid tools -> terminal_backends import cycle
+        visible = to_agent_visible_cache_path(file_str)
+        if visible != file_str:
+            payload["agent_visible_audio"] = visible
+        return json.dumps(payload, ensure_ascii=False)
     except ValueError as e:
         return _tool_failure("TTS configuration error", provider, e)
     except FileNotFoundError as e:
