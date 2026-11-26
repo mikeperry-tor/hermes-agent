@@ -145,17 +145,20 @@ def test_a_relayed_targets_socket_credentials_are_minted_for_its_viewer(monkeypa
 
     asked: list[str] = []
 
-    def mint_ws(_connection_id, *, for_base_url=None, actor_token=""):
+    def mint_ws(_connection_id, *, for_base_url=None, actor_token="", for_dial=None):
+        assert for_dial is target
         asked.append(actor_token)
         return "t"
 
-    def mint_plugin(_connection_id, _plugin, *, profile=None, for_base_url=None, actor_token=""):
+    def mint_plugin(_connection_id, _plugin, *, profile=None, for_base_url=None, actor_token="", for_dial=None):
+        assert for_dial is target
         asked.append(actor_token)
         return "t"
 
     monkeypatch.setattr(relay.reach, "mint_ws_ticket", mint_ws)
     monkeypatch.setattr(relay.reach, "mint_plugin_ws_ticket", mint_plugin)
-    target = relay.Target("cid", "M", "https://m.example.test", {"Authorization": "Bearer p"}, actor_token=VIEWER)
+    target = relay.Target("https://m.example.test", {"Authorization": "Bearer p"}, "dial",
+                          connection_id="cid", label="M", actor_token=VIEWER)
     assert relay._socket_credential(target, "/api/ws") == ("ticket", "t")
     assert relay._plugin_socket_credential(target, "kanban") == ("subprotocol", "t")
     assert asked == [VIEWER, VIEWER]
