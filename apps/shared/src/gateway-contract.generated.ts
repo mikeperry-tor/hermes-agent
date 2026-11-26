@@ -4983,6 +4983,19 @@ export interface CanonicalShellExecParams {
   command: string
   profile?: string | null
 }
+export interface ShellCwdParams {
+  session_id: string
+  profile?: string | null
+  executor?: boolean
+}
+export interface ShellCwdResult {
+  environment: 'executor' | 'gateway'
+  cwd: string | null
+}
+export interface ShellCancelParams {
+  session_id: string
+  profile?: string | null
+}
 export interface PromptReceiptParams {
   session_id: string
   admission_id: string
@@ -7633,7 +7646,11 @@ export interface CanonicalRpcMethods {
   'session.transcript': { params: StoredTranscriptParams; result: StoredTranscriptResult }
   /** The git checkouts this conversation and its subagents ran commands or edited files in, one row per (folder, lane); folders that no longer exist are omitted. */
   'session.worktrees': { params: CanonicalSessionParams; result: SessionWorktreesResult }
-  /** Ink ``!cmd`` / ``{!cmd}`` on the shared owner: one safe command for a local session, in its frozen launch cwd (``gateway/session_shell.py``). */
+  /** Cancel pending shell commands that this WebSocket submitted for the session. */
+  'shell.cancel': { params: ShellCancelParams; result: EmptyResult }
+  /** Read the session owner's directory for a managed local operator shell. */
+  'shell.cwd': { params: ShellCwdParams; result: ShellCwdResult }
+  /** Run one approved shell command for a local session with the owner's terminal placement. */
   'shell.exec': { params: CanonicalShellExecParams; result: ShellExecResult }
   /** Adopt a registered execution after verifying the live producer claim. */
   'worker.adopt': { params: WorkerScopeParams; result: WorkerExecution }
@@ -7699,6 +7716,8 @@ export const CANONICAL_RPC_METHODS = [
   'session.steer',
   'session.transcript',
   'session.worktrees',
+  'shell.cancel',
+  'shell.cwd',
   'shell.exec',
   'worker.adopt',
   'worker.persist',
