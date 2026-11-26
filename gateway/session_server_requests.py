@@ -12,12 +12,15 @@ viewer's response frame.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import threading
 import uuid
 
 from approval.clarify_batch import settle_batch
-from tui_gateway.server_requests import NOT_SHOWN_CODE
+from tui_gateway.server_requests import (
+    NOT_SHOWN_CODE, TERMINAL_NOT_SHOWN_MESSAGE, answers_requests, is_terminal_read_decline,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,9 +35,10 @@ _POLL_S = 0.25
 
 class _Pending:
     __slots__ = ("declined", "error", "event", "events", "locked", "method", "params", "qids", "recipients", "replay",
-                 "result", "session_id", "target", "value")
+                 "result", "session_id", "target", "terminal_scoped", "value")
 
-    def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):
+    def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None,
+                 recipients=None, terminal_scoped=False):
         self.event = threading.Event()
         self.session_id = session_id
         self.method = method
@@ -57,7 +61,8 @@ class _Pending:
         # The viewers the frame was written to, and those of them that declined (``_DECLINE_CODES``): it
         # settles unanswered once every recipient declined or disconnected. A viewer attaching later never
         # received it, so it is no recipient.
-        self.recipients = frozenset()
+        self.recipients = frozenset() if recipients is None else frozenset(recipients)
+        self.terminal_scoped = terminal_scoped
         self.declined = set()
 
 
@@ -107,6 +112,16 @@ def is_response_frame(frame) -> bool:
             and frame["id"].startswith("srq-") and ("result" in frame or "error" in frame))
 
 
+def _settle_terminal_declines(request_id, pending):
+    if not pending.declined:
+        return False
+    attached = set(pending.events.fanout.transports())
+    if (pending.recipients & attached) - pending.declined:
+        return False
+    pending.value = json.dumps({"success": False, "error": TERMINAL_NOT_SHOWN_MESSAGE})
+    _open.pop(request_id)
+    pending.event.set()
+    return True
 def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None, transport=None) -> bool:
     """Settle the open request *frame* answers; False when nothing (here) waits for that id.
     ``session_ok(session_id, events)`` lets the caller refuse an answer from a connection not entitled
@@ -129,6 +144,11 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
             return False
         if not session_ok(pending.session_id, pending.events):
             return False
+        if pending.terminal_scoped and is_terminal_read_decline(frame):
+            if transport in pending.recipients:
+                pending.declined.add(transport)
+                _settle_terminal_declines(frame["id"], pending)
+            return True
         if pending.target is None and _is_decline(frame):
             if transport is None:
                 return True  # a decline no connection can be counted for: the wait goes on
@@ -155,11 +175,13 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
 
 
 def ask_viewer(events, session_id, method, params, *, cancelled=lambda: False, timeout=REQUEST_TIMEOUT_S,
-               replay=True) -> str:
+               replay=True, terminal_viewers=None) -> str:
     """Send one one-string server→client request (``sudo``, ``secret``: ``ValueResult``) to the
     session's attached viewers and wait for its ``value``; "" on skip, interrupt, timeout or no viewer.
-    ``replay=False``: a reconnecting viewer is not handed it again (``open_requests``)."""
-    pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout, replay=replay)
+    ``replay=False``: a reconnecting viewer is not handed it again (``open_requests``).
+    ``terminal_viewers`` supplies the transports allowed to answer a live terminal read."""
+    pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout, replay=replay,
+                   terminal_viewers=terminal_viewers)
     return pending.value if pending is not None else ""
 
 
@@ -239,25 +261,34 @@ def lock_answer(request_id, question_id, answer, *, session_ok=lambda session_id
     return remaining
 
 
-def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, replay=True, target=None):
-    if target is None and not events.fanout.transports():
-        return None
+def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, replay=True, target=None,
+         terminal_viewers=None):
     if target is not None and getattr(target, "closed", False):
         return None
     request_id = f"srq-{uuid.uuid4().hex[:12]}"
-    pending = _Pending(session_id, qids, events, method, {"session_id": session_id, **params}, replay, target)
-    with _lock:
-        _open[request_id] = pending
-    frame = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": pending.params}
-    if target is not None:
-        if target.write(frame) is False:
-            with _lock:
-                _open.pop(request_id, None)
+    # A viewer attaching during a terminal read must not receive a frame missing from the decline count.
+    with (events.lock if terminal_viewers is not None else contextlib.nullcontext()):
+        transports = events.fanout.transports()
+        if target is None and not transports:
             return None
-    else:
+        recipients = frozenset(transports) if target is None else frozenset()
+        terminal_scoped = False
+        if terminal_viewers is not None:
+            allowed = terminal_viewers()
+            recipients = frozenset(peer for peer in transports if peer in allowed and answers_requests(peer))
+            terminal_scoped = True
+        pending = _Pending(session_id, qids, events, method, {"session_id": session_id, **params}, replay,
+                           target=target, recipients=recipients, terminal_scoped=terminal_scoped)
         with _lock:
-            pending.recipients = frozenset(events.fanout.transports())
-        events.fanout.write(frame)
+            _open[request_id] = pending
+        frame = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": pending.params}
+        if target is not None:
+            if target.write(frame) is False:
+                with _lock:
+                    _open.pop(request_id, None)
+                return None
+        else:
+            events.fanout.write(frame)
     from gateway import session_prompt_hooks
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, replay)
     waited = 0.0
@@ -267,6 +298,10 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
         if cancelled():
             reason = "interrupted"
             break
+        if terminal_viewers is not None:
+            with _lock:
+                if _open.get(request_id) is pending and _settle_terminal_declines(request_id, pending):
+                    break
         if timeout is not None and waited >= timeout:
             break
         if target is not None and getattr(target, "closed", False):
