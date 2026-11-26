@@ -170,6 +170,7 @@ class ProjectsForCwdResult(Result):
     project: ProjectInfo | None = None
     cwd: str
     branch: str = ""
+    available: bool | None = None
 
 
 method("projects.for_cwd", params=ProjectsForCwdParams, result=ProjectsForCwdResult,
@@ -253,6 +254,7 @@ class ProjectTreeSession(StoredSessionRow):
     #: True only when the session has a live running turn (in-process running session or active
     #: turn lease), distinct from the 300s ``is_active`` activity window (#175950).
     is_running: bool | None = None
+    workspace_available: bool | None = None
 
 
 class ProjectTreeLane(Result):
@@ -267,6 +269,7 @@ class ProjectTreeLane(Result):
     # path-only heuristic lane for a non-git folder is isMain but isGit=False,
     # so the renderer never offers `git switch` on it (#61362).
     isGit: bool = True
+    workspace_available: bool | None = None
     sessions: list[ProjectTreeSession] = Field(default_factory=list)
     #: Exact total sessions in this lane across all pages (emitted in paged responses).
     sessionCount: int | None = None
@@ -276,6 +279,7 @@ class ProjectTreeRepo(Result):
     id: str
     label: str
     path: str | None = None
+    workspace_available: bool | None = None
     groups: list[ProjectTreeLane] = Field(default_factory=list)
     sessionCount: int = 0
 
@@ -292,6 +296,7 @@ class ProjectTreeNode(Result):
     isNoProject: bool = False
     #: An explicit project's declared folder paths. Absent on auto projects and Home.
     folders: list[str] | None = None
+    workspace_available: bool | None = None
     sessionCount: int = 0
     lastActive: float = 0.0
     totalTokens: int = 0

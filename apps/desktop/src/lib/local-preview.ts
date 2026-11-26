@@ -935,7 +935,9 @@ async function enrichPreviewTarget(
       byteSize: result.byteSize,
       language: result.language || target.language,
       large: (result.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES,
-      mimeType: result.mimeType
+      mimeType: result.mimeType,
+      path: result.path || target.path,
+      url: result.path ? pathToFileUrl(result.path) : target.url
     }
   } catch {
     return target
@@ -981,6 +983,10 @@ export async function normalizeOrLocalPreviewTarget(
   scope?: DesktopFsSessionScope,
   options?: { includeLocalDirectory?: boolean }
 ): Promise<PreviewTarget | null> {
+  if (isDesktopFsRemoteMode() && scope?.sessionId) {
+    return enrichPreviewTarget(localPreviewTarget(rawTarget), scope)
+  }
+
   // From a window on this computer, another machine's chat names files this disk either lacks or
   // holds a different file for: its own gateway answers for them.
   if (!isDesktopFsRemoteMode() && (isDesktopFsRemoteMode(scope) || (await chatRunsElsewhere(scope)))) {

@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
-import { createRemoteDir, type DesktopFsSessionScope, readDesktopDir, setDesktopFsRemotePicker } from '@/lib/desktop-fs'
+import { createRemoteDir, desktopFsPickerKey, type DesktopFsSessionScope, readDesktopDir, setDesktopFsRemotePicker } from '@/lib/desktop-fs'
 import { displayPath, pathLeaf } from '@/lib/display-path'
 import { isSubmitEnter } from '@/lib/ime'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
@@ -77,6 +77,7 @@ function childPath(parent: string, name: string) {
 }
 
 interface PendingSelection {
+  connectionKey: string
   defaultPath: string
   resolve: (paths: string[]) => void
   /** Whose filesystem this pick browses (a machine's agent); absent = the window's. */
@@ -88,6 +89,7 @@ export function RemoteFolderPicker() {
   const { t } = useI18n()
   const r = t.rightSidebar
   const [pending, setPending] = useState<PendingSelection | null>(null)
+  const activeSelection = useRef<PendingSelection | null>(null)
   const [currentPath, setCurrentPath] = useState('/')
   const [entries, setEntries] = useState<Array<{ name: string; path: string }>>([])
   const [error, setError] = useState<string | null>(null)
@@ -116,7 +118,13 @@ export function RemoteFolderPicker() {
           setNewFolderName(null)
           setNewFolderError(null)
           setCreating(false)
-          setPending({ defaultPath, resolve, scope, title: options?.title || r.remotePickerTitle })
+          activeSelection.current?.resolve([])
+          const selection = {
+            connectionKey: desktopFsPickerKey(), defaultPath, resolve, scope, title: options?.title || r.remotePickerTitle
+          }
+
+          activeSelection.current = selection
+          setPending(selection)
         })
     })
 
@@ -125,6 +133,14 @@ export function RemoteFolderPicker() {
 
   useEffect(() => {
     if (!pending) {
+      return
+    }
+
+    if (pending.connectionKey !== desktopFsPickerKey()) {
+      pending.resolve([])
+      activeSelection.current = null
+      setPending(null)
+
       return
     }
 
@@ -176,6 +192,10 @@ export function RemoteFolderPicker() {
   }
 
   const navigate = (path: string) => {
+    if (creating) {
+      return
+    }
+
     cancelNewFolder()
     setCurrentPath(path)
   }
@@ -187,7 +207,8 @@ export function RemoteFolderPicker() {
       pendingResolve.current = null
     }
 
-    pending?.resolve(paths)
+    pending?.resolve(pending.connectionKey === desktopFsPickerKey() ? paths : [])
+    activeSelection.current = null
     setPending(null)
     setEntries([])
     setError(null)
@@ -197,7 +218,13 @@ export function RemoteFolderPicker() {
   const createFolder = async () => {
     const name = (newFolderName ?? '').trim()
 
-    if (creating) {
+    if (creating || !pending) {
+      return
+    }
+
+    if (pending.connectionKey !== desktopFsPickerKey()) {
+      close()
+
       return
     }
 
@@ -213,18 +240,20 @@ export function RemoteFolderPicker() {
     const current = () => pickGeneration.current === generation
     const target = childPath(currentPath, name)
 
+    const stillOpen = () => activeSelection.current === pending && pending.connectionKey === desktopFsPickerKey()
+
     try {
       const created = await (pending?.scope ? createRemoteDir(target, pending.scope) : createRemoteDir(target))
 
-      if (current()) {
+      if (current() && stillOpen()) {
         navigate(clean(created))
       }
     } catch (err) {
-      if (current()) {
+      if (current() && stillOpen()) {
         setNewFolderError(r.remotePickerCreateFolderFailed(err instanceof Error ? err.message : String(err)))
       }
     } finally {
-      if (current()) {
+      if (current() && activeSelection.current === pending) {
         setCreating(false)
       }
     }
@@ -239,7 +268,9 @@ export function RemoteFolderPicker() {
           // One cancel gesture does one thing: Escape abandons the name first.
           if (newFolderName !== null) {
             event.preventDefault()
-            cancelNewFolder()
+            if (!creating) {
+              cancelNewFolder()
+            }
           }
         }}
       >
@@ -328,7 +359,7 @@ export function RemoteFolderPicker() {
           <div className="min-w-0 truncate text-xs text-muted-foreground">{displayPath(currentPath)}</div>
           <div className="flex shrink-0 items-center gap-2">
             <Button
-              disabled={newFolderName !== null || Boolean(error) || onDriveList}
+              disabled={creating || newFolderName !== null || Boolean(error) || onDriveList}
               onClick={() => setNewFolderName('')}
               size="sm"
               variant="ghost"
@@ -339,7 +370,7 @@ export function RemoteFolderPicker() {
             <Button onClick={() => close()} size="sm" variant="ghost">
               {t.common.cancel}
             </Button>
-            <Button disabled={onDriveList} onClick={() => close([currentPath])} size="sm">
+            <Button disabled={creating || onDriveList} onClick={() => close([currentPath])} size="sm">
               {r.remotePickerSelect}
             </Button>
           </div>

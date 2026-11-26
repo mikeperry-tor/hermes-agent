@@ -1760,7 +1760,7 @@ def discover_context_files(cwd_path: Path) -> list[tuple[str, str, Path, Optiona
             for kind, finder in _CONTEXT_FILE_CANDIDATES.items() for label, path, content in finder(cwd_path)]
 
 
-def _context_cwd_path(cwd: Optional[str]) -> Optional[Path]:
+def _context_cwd_path(cwd: str | Path | None) -> Optional[Path]:
     """Resolved discovery root, or None when the launch dir is gone: a Kanban worker's workspace is
     removed on ``kanban_complete`` while the process still sits in it, and a prompt rebuild then must
     not raise from ``os.getcwd()`` — project context is skipped, as ``runtime_cwd`` skips a missing
@@ -1773,7 +1773,7 @@ def _context_cwd_path(cwd: Optional[str]) -> Optional[Path]:
         return None
 
 
-def _project_context_suppressed(cwd: Optional[str], cwd_path: Path, allow_install_tree_fallback: bool) -> bool:
+def _project_context_suppressed(cwd: str | Path | None, cwd_path: Path, allow_install_tree_fallback: bool) -> bool:
     """A FALLBACK-picked cwd inside the Hermes install tree must not gain system-prompt authority (the desktop
     default would load this repo's contributor AGENTS.md). An explicitly configured cwd is honored verbatim —
     the Hermes tree is a legitimate workspace when the user deliberately points a session at it — and
@@ -1863,7 +1863,7 @@ def render_executor_context(cwd, candidates, context_length):
 
 
 def build_context_files_prompt(
-    cwd: Optional[str] = None, skip_soul: bool = False, context_length: Optional[int] = None,
+    cwd: str | Path | None = None, skip_soul: bool = False, context_length: Optional[int] = None,
     allow_install_tree_fallback: bool = False, home_override: Path | None = None,
     *, executor_cwd: str | None = None,
 ) -> str:

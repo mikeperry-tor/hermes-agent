@@ -196,6 +196,7 @@ interface LocalPreviewState {
   /** The read confirmed the file is gone (not a transient failure) — renders
    *  the explicit tombstone and prunes the tab from future restores. */
   missing?: boolean
+  path?: string
   text?: string
   /** The read `text` came from; a save needs it to keep the file's line endings. */
   source?: TextFileSource
@@ -1092,6 +1093,7 @@ function buildTextPreviewState(
       language: result.language || fallbackLanguage || 'text',
       loading: false,
       lossy: !result.binary && !result.truncated && lostBytes(result),
+      path: result.path,
       source: { exactWrites: result.exactWrites, path: result.path },
       text: shouldBlock ? undefined : result.text,
       truncated: result.truncated
@@ -1108,6 +1110,22 @@ async function loadOptionalFileDiff(filePath: string, sessionId?: string): Promi
     return root ? await desktopFileDiff(root, filePath, scope) : ''
   } catch {
     return ''
+  }
+}
+
+function previewReadFailure(error: unknown, tabId: string | undefined, sessionId: null | string | undefined, url: string) {
+  const missing = error instanceof DesktopFileMissingError
+
+  if (missing && tabId) {
+    markPreviewTabMissing(tabId, { onlyTab: true })
+  } else if (missing && !sessionId) {
+    markPreviewTabMissing(url)
+  }
+
+  return {
+    error: error instanceof Error ? error.message : String(error),
+    loading: false,
+    missing
   }
 }
 
@@ -1249,28 +1267,16 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         setState(nextState)
 
         if (!shouldBlock) {
-          const diff = await loadOptionalFileDiff(filePath, sessionId)
+          const diff = await loadOptionalFileDiff(result.path || filePath, sessionId)
 
           if (active && diff.trim()) {
             setState(prev => (prev.text === result.text ? { ...prev, diff } : prev))
           }
         }
       } catch (error) {
-        if (!active) {
-          return
+        if (active) {
+          setState(previewReadFailure(error, tabId || undefined, sessionId, target.url))
         }
-
-        const missing = error instanceof DesktopFileMissingError
-
-        if (missing) {
-          markPreviewTabMissing(tabId || target.url)
-        }
-
-        setState({
-          error: error instanceof Error ? error.message : String(error),
-          loading: false,
-          missing
-        })
       }
     }
 
@@ -1376,9 +1382,6 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     setConflict(false)
     setEditing(true)
   }
-
-  // Latest `beginEdit` for the keydown listener, so the listener can stay
-  // subscribed across renders without recreating itself or going stale.
   const beginEditRef = useRef(beginEdit)
   beginEditRef.current = beginEdit
 

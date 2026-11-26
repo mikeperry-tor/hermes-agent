@@ -1,3 +1,4 @@
+import { findPreviewTabForSource, matchesSessionFileTab, previewTabMatchesMissing } from './preview-file-session'
 import { pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
@@ -950,11 +951,15 @@ function canonicalFileKey(target: Pick<PreviewTarget, 'path' | 'url'>): string {
   return (target.path || target.url).replace(/^file:\/\//, '')
 }
 
-/** The tab already showing `target`'s file in `tabs` (a session's visible set). */
-function fileTabFor(tabs: readonly PreviewTab[], target: PreviewTarget): PreviewTab | undefined {
+/** The tab already showing this file. Relative targets belong to their asking session. */
+function fileTabFor(tabs: readonly PreviewTab[], target: PreviewTarget, owner: null | string): PreviewTab | undefined {
   const key = canonicalFileKey(target)
-
-  return tabs.find(tab => tab.target.kind === 'file' && canonicalFileKey(tab.target) === key)
+  return tabs.find(tab =>
+    tab.target.kind === 'file' && canonicalFileKey(tab.target) === key && matchesSessionFileTab(tab, target.source, owner, currentSessionId)
+  )
+}
+export function previewTabForSource(source: string, owner: PreviewOwner): PreviewTab | undefined {
+  return findPreviewTabForSource(previewTabsFor(owner), source, ownerIdentity(owner).sessionId, currentSessionId)
 }
 
 /** `base`, suffixed until no tab holds it: a file's owner-derived id can be
@@ -1542,7 +1547,7 @@ export function openPreview(
     target.kind === 'url'
       ? browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get())
       : target.kind === 'file'
-        ? fileTabFor(tabsOnSameMachine(visible, owner ?? agentRuntimeId), target)
+        ? fileTabFor(tabsOnSameMachine(visible, owner ?? agentRuntimeId), target, owner)
         : current.find(tab => tab.id === previewTabId(target))
 
   const id =
@@ -1619,15 +1624,10 @@ const blankPage = (): PreviewTarget => ({ kind: 'url', label: 'Browser', source:
  *  the next restore drops them instead of re-probing the dead path on every
  *  boot. Takes a tab id or the file's url/path; a file that is gone is gone
  *  for every session showing it. */
-export function markPreviewTabMissing(tabIdOrUrl: string) {
+export function markPreviewTabMissing(tabIdOrUrl: string, { onlyTab = false } = {}) {
   const current = $previewTabs.get()
   const key = canonicalFileKey({ url: tabIdOrUrl.replace(/^file:(?!\/\/)/, '') })
-
-  const hit = (tab: PreviewTab) =>
-    tab.target.kind === 'file' &&
-    !tab.target.missing &&
-    (tab.id === tabIdOrUrl || tab.target.url === tabIdOrUrl || canonicalFileKey(tab.target) === key)
-
+  const hit = (tab: PreviewTab) => previewTabMatchesMissing(tab, tabIdOrUrl, key, onlyTab, canonicalFileKey)
   if (!current.some(hit)) {
     return
   }

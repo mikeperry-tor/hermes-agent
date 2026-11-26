@@ -325,6 +325,14 @@ async function readNativeHostMediaDataUrl(
   return dataUrl
 }
 
+async function readBrowserSessionMedia(path: string, sessionId: string, owner?: OwnerScope): Promise<string> {
+  const via = sessionFileOwnerScope(sessionId) ?? owner
+  const query = new URLSearchParams({ path, session_id: sessionId })
+  const result = await hermesApi<string | { dataUrl?: string }>({ ...via, path: `/api/fs/read-data-url?${query}` })
+
+  return typeof result === 'string' ? result : result.dataUrl || ''
+}
+
 async function readOwnerMediaDataUrl(path: string, via: OwnerScope, sessionId?: string): Promise<string> {
   const query = `path=${encodeURIComponent(filePathFromMediaPath(path))}${
     sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''
@@ -355,6 +363,18 @@ function sessionReadOwner(sessionId?: string, indexedOwner?: OwnerScope): null |
     : session
 }
 
+async function shouldReadLocalHostMedia(
+  via: OwnerScope | undefined,
+  nativeReader: unknown
+): Promise<boolean> {
+  return (
+    via?.connectionId === LOCAL_CONNECTION_ID &&
+    hostHas('nativeHostFiles') &&
+    Boolean(nativeReader) &&
+    !(await profileRunsElsewhere(via.profile))
+  )
+}
+
 export async function resolveMediaDisplaySrc(
   path: string,
   owner?: OwnerScope,
@@ -363,7 +383,8 @@ export async function resolveMediaDisplaySrc(
   /** `owner` is known to own `sessionId` (an indexed chat), even when no chat list here has it. */
   ownsSession = false
 ): Promise<string> {
-  if (isInlineMediaSrc(path) || !isFileMediaPath(path)) {
+  const browserSession = sessionId && !hostHas('nativeHostFiles') ? sessionId : undefined
+  if (isInlineMediaSrc(path) || /^blob:/i.test(path) || (!browserSession && !isFileMediaPath(path))) {
     return path
   }
 
@@ -383,13 +404,12 @@ export async function resolveMediaDisplaySrc(
   // profile; it takes the owner-pinned read below.
   const scope = ownedFsScope(via, scopedSessionId)
 
-  if (
-    via?.connectionId === LOCAL_CONNECTION_ID &&
-    hostHas('nativeHostFiles') &&
-    nativeReader &&
-    !(await profileRunsElsewhere(via.profile))
-  ) {
+  if (nativeReader && (await shouldReadLocalHostMedia(via, nativeReader))) {
     return readNativeHostMediaDataUrl(nativeReader, path, intent, scope)
+  }
+
+  if (browserSession) {
+    return readBrowserSessionMedia(path, browserSession, owner)
   }
 
   // A tile can belong to a different gateway than the foreground. Pin both
@@ -437,7 +457,7 @@ export function mediaImageKey(
     owner?.profile ?? connection?.profile ?? '',
     mediaSourceIdentity(path),
     revision,
-    ...(sessionId ? [sessionId] : [])
+    ...(!isInlineMediaSrc(path) && sessionId ? [sessionId] : [])
   ])
 }
 
@@ -488,6 +508,20 @@ export function rememberMediaImageFailure(key: string): void {
   rememberMediaImage(key, 'broken')
 }
 
+function resolvePlaybackOwner(owner?: OwnerScope, sessionId?: string): { session: OwnerScope | null; via: OwnerScope | undefined } {
+  const session = sessionId ? sessionFileOwnerScope(sessionId) : null
+  const inheritOwnerConnection = Boolean(
+    session &&
+      !session.connectionId &&
+      owner?.connectionId &&
+      !ambientOwnerConnectionId() &&
+      (!owner.profile || owner.profile === session.profile)
+  )
+  const via: OwnerScope | undefined = session
+    ? { ...session, ...(inheritOwnerConnection ? { connectionId: owner?.connectionId } : {}) }
+    : owner
+  return { session, via }
+}
 // Audio/video need a seekable source instead of a whole-file data URL. Keep
 // remote URLs untouched. The Webapp supplies an authenticated HTTP source;
 // Electron's media protocol reads local files or proxies remote gateways.
@@ -499,17 +533,7 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
   if (window.hermesDesktop && ['audio', 'video'].includes(mediaKind(path))) {
     // A Docker agent's /workspace is its session's own sandbox. The session id goes only with
     // the profile that owns it; with no known owner the clip names no session.
-    const session = sessionId ? sessionFileOwnerScope(sessionId) : null
-    const inheritOwnerConnection = Boolean(
-      session &&
-        !session.connectionId &&
-        owner?.connectionId &&
-        !ambientOwnerConnectionId() &&
-        (!owner.profile || owner.profile === session.profile)
-    )
-    const via: OwnerScope | undefined = session
-      ? { ...session, ...(inheritOwnerConnection ? { connectionId: owner?.connectionId } : {}) }
-      : owner
+    const { session, via } = resolvePlaybackOwner(owner, sessionId)
 
     if (window.hermesDesktop.getGatewayFileStreamUrl) {
       const conn = $connection.get()
@@ -520,8 +544,12 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
         // The gateway OS owns file-URI conversion, including drive letters and UNC hosts.
         path,
         profile: via?.profile || conn?.profile,
-        ...(session ? { sessionId } : {})
+        ...(sessionId ? { sessionId } : {})
       })
+    }
+
+    if (sessionId && !hostHas('nativeHostFiles')) {
+      throw new Error('Gateway file stream bridge is unavailable')
     }
 
     // A pinned owner, `local` included, may follow a profile SSH/URL override, so main resolves
