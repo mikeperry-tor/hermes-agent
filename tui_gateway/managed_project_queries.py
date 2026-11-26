@@ -117,7 +117,10 @@ def session_project_facts(sessions, projects, discovered, access) -> dict:
     return facts
 
 
-def build_managed_tree(sessions, projects, discovered, access, preview_limit, hydrate) -> dict:
+def build_managed_tree(
+    sessions, projects, discovered, access, preview_limit, hydrate, *,
+    only_project_id: str | None = None, include_lane_counts: bool = False, collect_sessions: dict | None = None,
+) -> dict:
     from tui_gateway.project_tree import build_executor_tree
 
     facts = session_project_facts(sessions, projects, discovered, access)
@@ -125,8 +128,10 @@ def build_managed_tree(sessions, projects, discovered, access, preview_limit, hy
                if (value := info.get(name))}
     present.update(path for path, info in facts.items() if info.get("cwd"))
     verified = [entry for entry in discovered if _is_discovered_worktree(entry["root"], facts)]
-    tree = build_executor_tree(projects, sessions, verified, facts.get, preview_limit=preview_limit, hydrate=hydrate,
-                      exists=present.__contains__)
+    tree = build_executor_tree(
+        projects, sessions, verified, facts.get, preview_limit=preview_limit, hydrate=hydrate,
+        exists=present.__contains__, only_project_id=only_project_id,
+        include_lane_counts=include_lane_counts, collect_sessions=collect_sessions)
     for project in tree["projects"]:
         _mark_workspace(project, present)
         for repo in project["repos"]:

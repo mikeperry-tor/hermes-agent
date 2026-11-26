@@ -16,6 +16,7 @@ import collections
 import contextlib
 import copy
 import dataclasses
+import json
 import logging
 import os
 import sys
@@ -236,13 +237,27 @@ def _consume_unobserved(done: asyncio.Task) -> None:
         done.exception()
 
 
-def volatile_inventory(cwd) -> dict:
+def _inventory_branch(policy, cwd):
+    if not cwd:
+        return ""
+    from hermes_cli.ssh_project_probe import managed_project_access
+    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
+    from tui_gateway import git_probe
+
+    try:
+        if policy is not None and managed_project_access(json.loads(policy.terminal_json)) is not None:
+            return ""
+    except SshWorkspaceFsError:
+        return ""
+    return git_probe.branch(cwd)
+
+
+def volatile_inventory(cwd, policy=None) -> dict:
     """The banner fields that move without any config/tool/agent change (git branch, project,
     update notice): built fresh on every snapshot, cached inventory or not. Update fields degrade
     to main's empty values on their own; two assignments, as on main, so a failing command lookup
     still reports ``update_behind``."""
-    from tui_gateway import git_probe
-    fields: dict = {"branch": git_probe.branch(cwd) if cwd else "", "project": _project(cwd)}
+    fields: dict = {"branch": _inventory_branch(policy, cwd), "project": _project(cwd)}
     with contextlib.suppress(Exception):
         from hermes_cli.banner import get_update_result
         from hermes_cli.config import recommended_update_command
@@ -298,7 +313,7 @@ def session_inventory(authority, policy, agent, cwd):
         from hermes_cli import __release_date__
         from hermes_cli.version_info import get_version_info
         info.update(version=get_version_info().base_version, release_date=__release_date__)
-    info.update(volatile_inventory(cwd))
+    info.update(volatile_inventory(cwd, policy=policy))
     return info
 
 
@@ -379,7 +394,7 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False):
     max_age_s = _RECONNECT_INVENTORY_TTL_S if live_reconnect else _FRESH_INVENTORY_TTL_S
     inventory, from_cache = await _cached_session_inventory(authority, policy, agent, cwd, max_age_s=max_age_s)
     if from_cache:
-        inventory.update(await asyncio.to_thread(volatile_inventory, cwd))
+        inventory.update(await asyncio.to_thread(volatile_inventory, cwd, policy))
     if info.get('tool_count') is None:
         # A lazy session: the tools its first turn loads (the banner's own count).
         info['tool_count'] = sum(len(names) for names in (inventory.get('tools') or {}).values())
