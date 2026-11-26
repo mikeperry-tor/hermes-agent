@@ -484,7 +484,14 @@ class SSHFileOpsMixin:
     def _ssh_file_value(self, expression: str):
         return ssh_file_value(self, expression)
 
+    def _force_sync_cache_paths(self, *paths: str) -> None:
+        sm = getattr(getattr(self, "env", None), "_sync_manager", None)
+        if sm is not None and any(isinstance(p, str) and ".hermes/cache" in p for p in paths):
+            sm.sync(force=True)
+
     def inspect_ssh_path(self, path: str, *, protect_read: bool = False) -> SSHPathState:
+        if path.startswith(("/", "~")):
+            self._force_sync_cache_paths(path)
         return inspect_ssh_path(self, path, protect_read=protect_read)
 
     def read_inspected_ssh_file(self, state: SSHPathState, offset: int, limit: int):

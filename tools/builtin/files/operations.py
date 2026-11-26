@@ -1973,8 +1973,8 @@ class ShellFileOperations(SSHFileOpsMixin, FileOperations):
     def search_ssh(self, pattern: str, path: str, target: str, file_glob: str | None,
                    limit: int, offset: int, output_mode: str, context: int,
                    order: str, alternatives: tuple[str, ...] = ()) -> SearchResult:
-        return run_ssh_search(self, pattern, path, target, file_glob, limit, offset, output_mode, context, order,
-                              alternatives)
+        self._force_sync_cache_paths(path, *alternatives)
+        return run_ssh_search(self, pattern, path, target, file_glob, limit, offset, output_mode, context, order, alternatives)
 
     def search(self, pattern: str, path: str = ".", target: str = "content",
                file_glob: Optional[str] = None, limit: int = 50, offset: int = 0,
