@@ -324,7 +324,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                         errors.append(f"{op.file_path}: addition-only hunk {ambiguous}")
                     if occurrences != 1:
                         continue
-                inserted, _ = _insert_addition_only(simulated, hunk, '\n'.join(replace_lines))
+                inserted, _ = _insert_addition_only(simulated, hunk, replace_lines)
                 if inserted is not None:
                     simulated = inserted
                 continue
