@@ -179,6 +179,8 @@ def _start(
     )
     from agent.subagents.batch import _Batch, _capture_origin, _run_batch
     from agent.subagents.live_log import create_live_transcripts
+    from agent.subagents.resumable import hold_claim, last_workspace
+    from hermes_cli.main_resume_args import uses_managed_executor
 
     route = spec["route"]
     if run_origin == "auto":  # the scheduler has no turn to join a result into: it only ever detaches
@@ -186,6 +188,9 @@ def _start(
         origin = _capture_origin()
         if _resolve_async_wake_sid(origin[0], origin[4]) is None:
             return None, "Not continued: this session cannot receive a detached result."
+    workspace = last_workspace(parent_agent, sid)
+    if workspace is None and uses_managed_executor():
+        return None, "The child has no saved SSH executor project to continue."
     with _transcript_store(parent_agent) as db:
         session_id = _segment_tip(db, sid, spec["session_id"])
         history = _conversation(db, session_id) if db is not None else []
@@ -214,7 +219,9 @@ def _start(
             max_iterations=delegate_tool_config._get_max_iterations(), parent_agent=parent_agent,
             live_deleg_id=live_id, live_writers=writers,
             rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],
-                      "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint")}],
+                      "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint"),
+                      "continued_cwd": workspace["cwd"] if workspace else None,
+                      "continued_project_selected": workspace.get("executor_project_selected") if workspace else None}],
         )
         if err:
             return None, err
