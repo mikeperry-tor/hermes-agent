@@ -549,9 +549,11 @@ _active_worktree: Optional[dict[str, str]] = None
 
 def _cleanup_worktree(info: dict[str, str] | None = None) -> None:
     """Remove a clean worktree and its branch on exit; preserve recoverable work."""
+    from hermes_cli.main_resume_args import uses_managed_executor
+
     global _active_worktree
     info = info or _active_worktree
-    if not info:
+    if not info or uses_managed_executor():
         return
 
     wt_path, branch, repo_root = info["path"], info["branch"], info["repo_root"]
@@ -1670,6 +1672,10 @@ def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
     """
     if list_tools or list_toolsets or not (worktree or w or CLI_CONFIG.get("worktree", False)):
         return None
+    from hermes_cli.main_resume_args import uses_managed_executor
+
+    if uses_managed_executor():
+        raise ValueError("Worktree creation is unavailable for an SSH executor workspace.")
     # The disk-space gate may ask the user, so it runs here on the main thread, before any UI.
     _repo_for_gate = _git_repo_root()
     if _repo_for_gate:
