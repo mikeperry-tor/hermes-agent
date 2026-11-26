@@ -17,7 +17,7 @@ from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
 from persistence.sqlite._schema_ddl import LOCAL_POLICY_GLOB_LITERAL, local_policy_target_expr
 from session_rules.legacy_local import not_client_labels
-from session_rules.local_create import refused_retry_detail, same_create_retry
+from session_rules.local_create import refused_retry_detail, same_create_credentials, same_create_retry
 
 from ..gateway._local_lineage import hand_off_conversations, moved_receipts
 from ._runtime import _epoch, _json
@@ -48,12 +48,15 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
                 detail = None
                 if same and not same_create_retry(saved['policy'], receipt['policy']['request_json'], request):
                     detail = refused_retry_detail(saved['policy'], receipt['policy']['request_json'], request)
+                credentials = same and not detail and same_create_credentials(saved['policy'], receipt['policy'])
             except (ValueError, TypeError, KeyError) as exc:
                 raise AuthorityRefusal('storage_unavailable') from exc
             if not same:
                 raise AuthorityRefusal('invalid_params')
             if detail:
                 raise AuthorityRefusal('invalid_params', field='request_id', detail=detail)
+            if not credentials:
+                raise AuthorityRefusal('admission_conflict')
             return saved, False
         from ..conversation._store.retirement import RETIRED_PREFIX
         if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (RETIRED_PREFIX + sid,)).fetchone():
@@ -97,9 +100,12 @@ def _row_cwd(policy):
     else the execution cwd. Row metadata only (workspace grouping, ``-c``, cwd restore); the
     frozen policy's ``cwd`` / ``TERMINAL_CWD`` stay where the session's tools run."""
     try:
+        terminal = json.loads(policy.get('terminal_json') or '{}')
         request = json.loads(policy.get('request_json') or '{}')
     except (TypeError, ValueError):
-        request = {}
+        return policy['cwd']
+    if isinstance(terminal, dict) and terminal.get('TERMINAL_SSH_PROJECT_SELECTED') in ('0', '1'):
+        return policy['cwd']
     value = request.get('row_cwd') if isinstance(request, dict) else None
     return policy['cwd'] if not isinstance(value, str) else (value or None)
 
