@@ -15,18 +15,18 @@ invalidates the app, so the cleared input area would keep showing the submitted 
 from __future__ import annotations
 
 
-def _run_model(cli, event, text: str) -> None:
+def _run_model(cli, app, text: str) -> None:
     if not cli.process_command(text):
         cli._should_exit = True
-        if event.app.is_running:
-            event.app.exit()
+        if app.is_running:
+            app.exit()
 
 
-def _run_now(cli, event, text: str) -> None:
+def _run_now(cli, app, text: str) -> None:
     cli.process_command(text)
 
 
-def _run_beside_turn(cli, event, text: str) -> None:
+def _run_beside_turn(cli, app, text: str) -> None:
     cli._run_plugin_command_beside_turn(text)
 
 
@@ -40,13 +40,13 @@ _ROUTES = (
 )
 
 
-def enter_inline_command(cli, event, text: str, has_images: bool) -> bool:
+def enter_inline_command(cli, app, buf, text: str, has_images: bool) -> bool:
     """Run *text* now when a route claims it; True when handled (False: the caller queues it)."""
     run = next((route for predicate, route in _ROUTES if getattr(cli, predicate)(text, has_images=has_images)),
                None)
     if run is None:
         return False
-    run(cli, event, text)
-    event.app.current_buffer.reset(append_to_history=True)
-    event.app.invalidate()
+    run(cli, app, text)
+    buf.reset(append_to_history=True)
+    app.invalidate()
     return True
