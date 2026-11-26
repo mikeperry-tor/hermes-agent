@@ -1279,10 +1279,10 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             # the env is sanitized because this process holds every API key.
             from terminal_backends.local import build_subprocess_env
             from hermes_cli._subprocess_compat import windows_hide_flags
-            from hermes_cli.managed_operator_shell import classic_shell_cwd, placement, run_executor
+            from hermes_cli.managed_operator_shell import placement, run_classic_executor
             selected = placement()
             if selected is not None:
-                result = run_executor(selected, exec_cmd, classic_shell_cwd(self, selected, executor=True), timeout=30)
+                result = run_classic_executor(self, selected, exec_cmd, timeout=30)
             else:
                 result = subprocess.run(  # noqa: S602 -- quick_commands are user-authored shell snippets from config, never model input
                     exec_cmd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
