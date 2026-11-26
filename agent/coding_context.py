@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from hermes_cli._subprocess_compat import bounded_git_probe
+from tools.context import host_feature_enabled
 
 logger = logging.getLogger("hermes.coding_context")
 
@@ -353,7 +354,9 @@ class RuntimeMode:
             if family is not None:
                 brief = f"{brief}\n{_EDIT_FORMAT_GUIDANCE[family][1]}"
             prefix.append(brief)
-        workspace = build_coding_workspace_block(self.cwd) if workspace_block is None else workspace_block
+        workspace = ""
+        if host_feature_enabled("workspace_snapshot"):
+            workspace = build_coding_workspace_block(self.cwd) if workspace_block is None else workspace_block
         trailing = [f"Operator instructions (from config):\n{self.instructions}"] if self.instructions else []
         return prefix, [workspace] if workspace else [], trailing
 
@@ -383,7 +386,11 @@ def resolve_runtime_mode(
     from hermes_cli.main_resume_args import uses_managed_executor
 
     surface = (platform or "").strip().lower()
-    if uses_managed_executor():
+    if not host_feature_enabled("workspace_snapshot"):
+        # The sandbox owns this path. Keep explicit coding guidance without probing the host.
+        resolved_cwd = Path(cwd or "/")
+        profile = CODING_PROFILE if mode == "on" else GENERAL_PROFILE
+    elif uses_managed_executor():
         from agent.runtime_cwd import scope_terminal_cwd
         from agent.ssh_project_context import executor_coding_workspace
         resolved_cwd = Path(scope_terminal_cwd() or "/workspace")
@@ -559,7 +566,6 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
     """Workspace snapshot for the system prompt (empty outside a workspace): git state when
     in a repo, plus project facts — so marker-only (non-git) projects still get one."""
     from hermes_cli.main_resume_args import uses_managed_executor
-    from tools.context import host_feature_enabled
     if not host_feature_enabled("workspace_snapshot"):
         return ""  # the agent's workspace is in its sandbox; this host's cwd says nothing about it
     if uses_managed_executor():

@@ -1035,7 +1035,8 @@ def build_environment_hints() -> str:
     is_remote_backend = backend in _REMOTE_TERMINAL_BACKENDS or _plugin_backend_is_remote(backend)
     hints = [_remote_backend_hint(backend)] if is_remote_backend else _local_host_hints()
     from hermes_cli.main_resume_args import uses_managed_executor
-    if backend == "ssh" and uses_managed_executor():
+    from tools.context import host_feature_enabled
+    if backend == "ssh" and host_feature_enabled("workspace_snapshot") and uses_managed_executor():
         from agent.runtime_cwd import scope_terminal_cwd
         if cwd := scope_terminal_cwd():
             hints.append(f"Selected executor working directory: {cwd}")
