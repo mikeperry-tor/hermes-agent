@@ -275,6 +275,12 @@ class GatewayInboundHooksMixin:
             return refused
         proc = None
         try:
+            from hermes_cli.managed_operator_shell import OperatorShellUnavailable, placement
+            try:
+                if placement() is not None:
+                    return t("gateway.quick_command.error", error="Use a local operator chat to run a managed shortcut.")
+            except OperatorShellUnavailable as exc:
+                return t("gateway.quick_command.error", error=exc)
             # Spawned synchronously, not through asyncio: its shell runs before asyncio's spawn
             # returns, and a cancel there (or a loop shutdown, which cancels the spawn's own task)
             # killed the shell alone. With no await between the fork and ``proc``, any cancel finds it.
