@@ -223,6 +223,9 @@ When `workdir` is set:
 - `terminal`, `read_file`, `write_file`, `patch`, `search_files`, and `execute_code` all use that directory as their working directory
 - The path must be an absolute directory that exists — relative paths and missing directories are rejected at create / update time
 - Pass `--workdir ""` (or `workdir=""` via the tool) on edit to clear it and restore the old behaviour
+- If another edit changes the prompt, script, monitor, or working directory during SSH inspection, reload the job and retry the edit.
+- For managed SSH jobs, name the script or monitor file without `..` path components. A parent step after a symbolic link can select a different file during execution. Use a single slash after `~` and avoid trailing whitespace in filenames and symbolic link targets. The same rules apply to saved jobs at launch and during cron health checks. Correct the script name in the job if a check rejects it.
+- With [managed SSH workspaces](../managed-scope.md), explicit `workdir` paths, scheduled scripts (`script`, `monitor_script`, and `no_agent` scripts), and `hermes cron doctor` checks resolve on the SSH executor instead of the Hermes host, script artifacts are fetched from the executor before delivery, and executor workdirs are excluded from host-side Git worktree maintenance sweeps.
 
 :::note[Isolation]
 Each agent run binds its `workdir` to that run's unique task identity. Workdir jobs therefore use the normal parallel pool without mutating process-global terminal state or leaking paths between concurrent runs. Set `cron.max_parallel_jobs` if you want to limit total cron concurrency.
