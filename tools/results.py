@@ -404,10 +404,12 @@ def _prune_spillover_once() -> None:
 
 
 def _is_host_side_env(env) -> bool:
-    """True when this process should write the spill file directly: ``env=None`` (no sandbox
-    yet) or a backend whose files are the host's. Others resolve ``read_file`` inside the sandbox."""
+    """True when this process should write the spill file directly: a local backend (including
+    ``env=None`` before first command) or a backend whose files are the host's. Remote backends
+    resolve ``read_file`` inside the sandbox."""
     if env is None:
-        return True
+        from terminal_backends.terminal_scope import terminal_env  # health: allow PLC0415 -- lazy to avoid tools -> terminal_backends import cycle
+        return (terminal_env("TERMINAL_ENV", "local") or "local").strip().lower() in ("", "local")
     from terminal_backends.environment import env_uses_host_filesystem
 
     return env_uses_host_filesystem(env)
@@ -473,7 +475,14 @@ def _sandbox_visible_spillover_path(host_path: str, env) -> str | None:
     except Exception as exc:
         logger.debug("Spillover sync failed: %s", exc)
     try:
-        if env.execute(f"test -r {shlex.quote(visible)}", timeout=15).get("returncode", 1) == 0:
+        if visible.startswith("~/"):
+            remote_home = getattr(env, "_remote_home", None)
+            probe_arg = (shlex.quote(f"{remote_home.rstrip('/')}/{visible[2:]}")
+                         if isinstance(remote_home, str) and remote_home
+                         else f'"$HOME"/{shlex.quote(visible[2:])}')
+        else:
+            probe_arg = shlex.quote(visible)
+        if env.execute(f"test -r {probe_arg}", timeout=15).get("returncode", 1) == 0:
             return visible
     except Exception as exc:
         logger.debug("Spillover readability probe failed: %s", exc)
@@ -1010,17 +1019,21 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     if host_side and host_path is not None:
         return _persisted(host_path)
     if not host_side:
+        if env is None and host_path is not None:
+            from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- lazy to avoid tools -> terminal_backends import cycle
+            return _persisted(to_agent_visible_cache_path(host_path), f" [host: {host_path}]")
         # Remote backend: reference the mounted/synced path when the sandbox can actually read
         # it, else write into the sandbox temp dir (containers without the spillover mount).
         visible = _sandbox_visible_spillover_path(host_path, env) if host_path else None
         if visible is not None:
             return _persisted(visible, f" [host: {host_path}]")
-        remote_path = f"{_resolve_storage_dir(env)}/{filename}"
-        try:
-            if _write_to_sandbox(persisted_content, remote_path, env):
-                return _persisted(remote_path)
-        except Exception as exc:
-            logger.warning("Sandbox write failed for %s: %s", tool_use_id, exc)
+        if env is not None:
+            remote_path = f"{_resolve_storage_dir(env)}/{filename}"
+            try:
+                if _write_to_sandbox(persisted_content, remote_path, env):
+                    return _persisted(remote_path)
+            except Exception as exc:
+                logger.warning("Sandbox write failed for %s: %s", tool_use_id, exc)
     return _inline_truncated(preview, tool_name, content)
 
 

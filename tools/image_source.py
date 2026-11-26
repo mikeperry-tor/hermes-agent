@@ -13,6 +13,7 @@ import asyncio
 import base64
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -105,8 +106,77 @@ async def resolve_image_source(
     return await _resolve_container_fallback(p, ctx, s, permitted)
 
 
+_MANAGED_DELIVERABLE_MEDIA_CACHE_SUBDIRS = (
+    "cache/images",
+    "image_cache",
+    "cache/browser-use/screenshots",
+    "cache/generated",
+    "cache/screenshots",
+    "browser_screenshots",
+    "cache/audio",
+    "audio_cache",
+    "cache/videos",
+    "video_cache",
+    "cache/video",
+    "images",
+)
+
+_MANAGED_MEDIA_CACHE_SUBDIRS = (
+    "cache/images",
+    "image_cache",
+    "cache/browser-use/screenshots",
+    "cache/vision",
+    "temp_vision_images",
+    "cache/generated",
+    "cache/screenshots",
+    "browser_screenshots",
+    "cache/videos",
+    "video_cache",
+    "cache/video",
+    "temp_video_files",
+    "images",
+)
+
+
+def _resolve_managed_media_cache_path(
+    path: str, *, subdirs: tuple[str, ...] = _MANAGED_MEDIA_CACHE_SUBDIRS,
+) -> Optional[Path]:
+    """Return a resolved active-profile media cache file, or None when outside allowed cache roots."""
+    from hermes_constants import get_hermes_home  # health: allow PLC0415 -- lazy to avoid import cycle
+
+    home = get_hermes_home()
+    if path.startswith("~/.hermes/"):
+        rel = path[len("~/.hermes/"):]
+        if not any(rel.startswith(f"{sub}/") for sub in subdirs):
+            return None
+        candidate = home / rel
+    else:
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            return None
+    if candidate.is_symlink():
+        return None
+    try:
+        resolved = candidate.resolve(strict=True)
+        if not stat.S_ISREG(resolved.stat().st_mode):
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    for sub in subdirs:
+        root = home / sub
+        if not root.is_dir():
+            continue
+        try:
+            root_resolved = root.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if resolved.is_relative_to(root_resolved):
+            return resolved
+    return None
+
+
 def read_managed_media_path(path: str, *, permitted: tuple = ("image",), session_id: str = "") -> tuple[ResolvedImage, str]:
-    """Read media from the selected SSH workspace or the current profile's staging."""
+    """Read media from the selected SSH workspace, profile media cache, or session staging."""
     from pathlib import PurePosixPath  # health: allow PLC0415 -- scoped to managed SSH path resolution
     from posixpath import join, normpath  # health: allow PLC0415 -- scoped to managed SSH path resolution
     from agent.ssh_context_references import reference_workspace  # health: allow PLC0415 -- lazy to avoid tools -> agent import cycle
@@ -125,6 +195,14 @@ def read_managed_media_path(path: str, *, permitted: tuple = ("image",), session
         except OSError as exc:
             raise SourceNotFound("The staged media is unavailable.", src=path, origin="file") from exc
         return _finalize(data, "", "file", path, permitted), path
+    cached = _resolve_managed_media_cache_path(path)
+    if cached is not None:
+        _guard_credential_read(cached, path)
+        try:
+            data = _read_host_bytes_bounded(cached, path, _MAX_INGEST_BYTES)
+        except OSError as exc:
+            raise SourceNotFound("The cached media is unavailable.", src=path, origin="file") from exc
+        return _finalize(data, "", "file", path, permitted), str(cached)
     if path.startswith("~"):
         raise SourceUnsafe("Use a path within the selected SSH workspace.", src=path, origin="container")
     try:
@@ -133,7 +211,7 @@ def read_managed_media_path(path: str, *, permitted: tuple = ("image",), session
             raise SshWorkspaceFsError("ECONN", "The SSH executor workspace is unavailable.")
         requested = normpath(join(workspace.cwd, str(PurePosixPath(path))))
         resolved, _, payload = workspace.backend.reference_path(
-            requested, (workspace.cwd,), kind="regular", limit=_MAX_INGEST_BYTES, complete=True)
+            requested, workspace.grants or (workspace.cwd,), kind="regular", limit=_MAX_INGEST_BYTES, complete=True)
         data = base64.b64decode(payload[1], validate=True)
     except SshWorkspaceFsError as exc:
         error_type = SourceTooLarge if exc.code == "EFBIG" else SourceNotFound
