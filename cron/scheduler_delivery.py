@@ -1788,6 +1788,54 @@ def _should_wrap_cron_response(job: dict, user_cfg: Any) -> bool:
     return bool(cron_cfg.get("wrap_response", True))
 
 
+def _prepare_delivery_content(
+    job: dict, content: str, wrap_response: bool, user_cfg: Optional[dict],
+) -> tuple[list, str, list[str], str]:
+    """Extract media, apply path policy, and optionally wrap cron output before delivery."""
+    from gateway.media_policy import apply_media_policy_env
+    from gateway.platforms.base import BasePlatformAdapter, _managed_media_delivery
+
+    managed = _managed_media_delivery()
+    media_files, body = BasePlatformAdapter.extract_media(content) if managed else ([], content)
+    if wrap_response:
+        task_name = job.get("name", job["id"])
+        delivery_content = (
+            f"Cronjob Response: {task_name}\n"
+            f"(job_id: {job.get('id', '')})\n"
+            f"-------------\n\n"
+            f"{body}\n\n"
+            "To stop or manage this job, send me a new message "
+            f"(e.g. \"stop reminder {task_name}\")."
+        )
+    else:
+        delivery_content = body
+    # Bridge media-policy config into the env vars the path validator reads. The gateway does this
+    # at boot; standalone runs (`hermes cron run`) did not, silently dropping files. Idempotent.
+    apply_media_policy_env(user_cfg)
+    if managed:
+        cleaned_delivery_content = delivery_content
+    else:
+        media_files, cleaned_delivery_content = BasePlatformAdapter.extract_media(delivery_content)
+    cleaned_delivery_content = _redact_cron_payload(cleaned_delivery_content, "delivery content")
+    requested_media = len(media_files)
+    if managed:
+        media_files = BasePlatformAdapter.filter_media_delivery_paths(
+            media_files, approved=job.get("_delivery_producers") or (),
+            cwd=job.get("_delivery_cwd") or job.get("workdir"),
+        )
+    else:
+        media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
+    policy_dropped = requested_media - len(media_files)
+    policy_drop_errors = [
+        f"{policy_dropped} media attachment(s) dropped by media path "
+        "policy (missing file, denied prefix, or strict-mode miss); "
+        "see gateway.strict / media_delivery_allow_dirs in config.yaml"
+    ] if policy_dropped > 0 else []
+    _, mirror_text = BasePlatformAdapter.extract_media(content)
+    mirror_text = _redact_cron_payload((mirror_text or "").strip(), "mirror payload")
+    return media_files, cleaned_delivery_content, policy_drop_errors, mirror_text
+
+
 def _deliver_result(
     job: dict, content: str, adapters=None, loop=None, *, for_failure: bool = False
 ) -> Optional[str]:
@@ -1839,39 +1887,9 @@ def _deliver_result(
     # Targets acked with NO evidence (bare SendResult(success=True) — Slack/Matrix/Mattermost);
     # persisted as ``last_delivery_unverified`` so `hermes cron list` shows it.
     unverified_targets: list = []
-    if wrap_response:
-        task_name = job.get("name", job["id"])
-        delivery_content = (
-            f"Cronjob Response: {task_name}\n"
-            f"(job_id: {job.get('id', '')})\n"
-            f"-------------\n\n"
-            f"{content}\n\n"
-            "To stop or manage this job, send me a new message "
-            f"(e.g. \"stop reminder {task_name}\")."
-        )
-    else:
-        delivery_content = content
-
-    from gateway.platforms.base import BasePlatformAdapter
-    # Bridge media-policy config into the env vars the path validator reads. The gateway does this
-    # at boot; standalone runs (`hermes cron run`) did not, silently dropping files. Idempotent.
-    from gateway.media_policy import apply_media_policy_env
-    apply_media_policy_env(user_cfg)
-    media_files, cleaned_delivery_content = BasePlatformAdapter.extract_media(delivery_content)
-    # Redact at this single chokepoint, BEFORE the live-adapter / standalone send lanes below.
-    # Shell-job stdout/stderr is already redacted where it is captured, but an LLM cron job's
-    # response text reaches delivery unscanned — so a job that surfaced a credential (echoed a
-    # failing curl with an API key, summarised a config file) sent it verbatim to the chat.
-    cleaned_delivery_content = _redact_cron_payload(cleaned_delivery_content, "delivery content")
-    requested_media = len(media_files)
-    media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
-    # Policy-dropped attachments will never be sent on ANY lane — record them in run status.
-    _policy_dropped = requested_media - len(media_files)
-    policy_drop_errors = [
-        f"{_policy_dropped} media attachment(s) dropped by media path "
-        "policy (missing file, denied prefix, or strict-mode miss); "
-        "see gateway.strict / media_delivery_allow_dirs in config.yaml"
-    ] if _policy_dropped > 0 else []
+    media_files, cleaned_delivery_content, policy_drop_errors, mirror_text = (
+        _prepare_delivery_content(job, content, wrap_response, user_cfg)
+    )
 
     # Resolve the mirror gate ONCE (default off): successful deliveries are appended to the target
     # chat's session transcript. Mirror the CLEAN, unwrapped output (not the header/footer).
@@ -1879,13 +1897,6 @@ def _deliver_result(
         mirror_enabled = _cron_mirror_delivery_enabled(job, user_cfg)
     except Exception:
         mirror_enabled = False
-    # Independent of the mirror knob: continuable surfaces (in_channel) must seed even when
-    # attach_to_session=false and cron.mirror_delivery=false, else the seed gets "" and fails.
-    _, mirror_text = BasePlatformAdapter.extract_media(content)
-    # Derived from the raw `content`, so it does NOT inherit the redaction above. Without this,
-    # enabling the mirror writes an unredacted credential into the session transcript even though
-    # the chat message itself was clean — and a transcript outlives the message.
-    mirror_text = _redact_cron_payload((mirror_text or "").strip(), "mirror payload")
 
     try:
         config = load_gateway_config()
