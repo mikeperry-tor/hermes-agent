@@ -175,3 +175,68 @@ def inspect_path(path, protected):
     return (*state, *read_policy(path, state[0], protected))
 
 """
+
+
+def read_inspected_ssh_file(ops, state, offset: int, limit: int):
+    """Read the page and digest from the same executor file descriptor."""
+    import base64  # health: allow PLC0415 -- keep module top-level string-only until read runs
+    import hashlib  # health: allow PLC0415 -- keep module top-level string-only until read runs
+    from tools.builtin.files.operations import describe_binary_file  # health: allow PLC0415 -- avoid cycle with files package
+    from tools.builtin.files.models import ReadResult, _strip_terminal_fence_leaks  # health: allow PLC0415 -- avoid cycle with files package
+    from tools.results import get_max_line_length  # health: allow PLC0415 -- lazy import matches sibling file_operations methods
+
+    if state.kind == "absent":
+        return ops._suggest_similar_files(state.path, ssh_path=True)
+    if state.kind != "regular" or state.metadata is None:
+        return ops._not_regular_error(state.path)
+    file_size = state.metadata[2]
+    if ops._is_image(state.path):
+        return ops._image_redirect_result(file_size)
+
+    end = offset + limit - 1
+    clamp = 4 * get_max_line_length() + 1
+    try:
+        encoded, encoded_sample, total, newline, observed_size, digest = ops._ssh_file_value(
+            f"read_page({state.path!r}, {state.metadata!r}, {offset}, {end}, {clamp})")
+        if type(total) is not int or type(newline) is not bool or type(observed_size) is not int:
+            raise ValueError
+        page_bytes = base64.b64decode(encoded, validate=True)
+        page = page_bytes.decode("utf-8", "replace")
+        sample = base64.b64decode(encoded_sample, validate=True)
+        checksum = bytes.fromhex(digest)
+        if len(checksum) != hashlib.sha256().digest_size:
+            raise ValueError
+    except (TypeError, ValueError):
+        return ReadResult(error=f"Could not read the inspected SSH file {state.path!r}. Read it again before editing.")
+    if ops._is_likely_binary_bytes(sample):
+        text = ops._try_read_utf16(state.path, offset, limit, observed_size, ssh_state=state)
+        if text is not None:
+            return text
+        return ReadResult(is_binary=True, file_size=observed_size,
+                          error=f"Cannot read binary file '{state.path}' ({describe_binary_file(sample, observed_size)}).")
+    display = _strip_terminal_fence_leaks(page)
+    read_result = ops._assemble_read_result(
+        display, offset=offset, end_line=end, total_lines=total,
+        file_size=observed_size, file_ends_with_newline=newline,
+    )
+    if observed_size == file_size and display == page and page.encode("utf-8") == page_bytes:
+        read_result._snapshot = (*state.metadata, checksum)
+    return read_result
+
+
+def read_inspected_ssh_bytes(ops, state, maximum: int):
+    """Supply a document extractor with bytes from the inspected regular file."""
+    from tools.builtin.files.models import ReadResult  # health: allow PLC0415 -- avoid cycle with files package
+
+    if state.kind != "regular" or state.metadata is None:
+        return ops._not_regular_error(state.path)
+    file_size = state.metadata[2]
+    if file_size > maximum:
+        return ReadResult(error=f"SSH file exceeds the {maximum}-byte read limit.", file_size=file_size)
+    try:
+        encoded = ops._ssh_file_value(f"read_bytes({state.path!r}, {state.metadata!r}, {maximum})")
+        if not isinstance(encoded, str):
+            raise ValueError
+    except (TypeError, ValueError):
+        return ReadResult(error=f"Could not read the inspected SSH file {state.path!r}.")
+    return ReadResult(base64_content=encoded, file_size=file_size, is_binary=True)
