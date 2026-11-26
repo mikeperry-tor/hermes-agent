@@ -8,7 +8,8 @@ import hashlib
 import logging
 import os
 import shlex
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import posixpath
 from typing import Dict, Any, Optional, Set
 
 from agent.prompt_builder import _read_text_with_timeout, _scan_context_content, _truncate_content
@@ -157,12 +158,18 @@ class SubdirectoryHintTracker:
         # AGENTS.md/CLAUDE.md injection at startup must not get the same files spliced into
         # tool results later — cron jobs relaying exact stdout leaked them to chat (#9441).
         from tools.context import host_feature_enabled
+        from hermes_cli.main_resume_args import uses_managed_executor
+        self._managed = uses_managed_executor()
         if not host_feature_enabled("subdirectory_hints"):
             # Hosted: the working dir names the agent's sandbox. Nothing is resolved or read here.
             self.enabled, self.working_dir, self._home_is_working_dir = False, Path(working_dir or "/"), True
-            self._loaded_dirs, self._loaded_digests = {self.working_dir}, set()
+            self._loaded_dirs: set[Path | PurePosixPath] = {self.working_dir}
+            self._loaded_digests = set()
             return
         self.enabled = enabled
+        if self._managed:
+            self._reset_executor_directory(working_dir or "/")
+            return
         self.working_dir = Path(working_dir or os.getcwd()).resolve()
         # $HOME is not a project (#76902): the packaged Desktop app with no default project
         # dir configured resolves its cwd (and TERMINAL_CWD) to home, and the containment
@@ -172,7 +179,7 @@ class SubdirectoryHintTracker:
         # session adopts a real project (see ``rebind_working_dir``).
         self._home_is_working_dir = _is_home_like_working_dir(self.working_dir)
         # The working dir is pre-marked loaded (startup context handles it).
-        self._loaded_dirs: set[Path] = {self.working_dir}
+        self._loaded_dirs: set[Path | PurePosixPath] = {self.working_dir}
         # Content digests already injected: the same file reached through
         # symlinks/hardlinks/copies is never re-sent. Seeded with the CWD hint
         # file prompt_builder already loaded.
@@ -185,6 +192,10 @@ class SubdirectoryHintTracker:
         """Re-anchor hint discovery to *working_dir* (a session workspace adoption)."""
         from tools.context import host_feature_enabled
         if not host_feature_enabled("subdirectory_hints"):
+            return
+        if self._managed:
+            if str(self.working_dir) != working_dir:
+                self._reset_executor_directory(working_dir)
             return
         try:
             new_dir = Path(working_dir).expanduser().resolve()
@@ -212,14 +223,47 @@ class SubdirectoryHintTracker:
 
         if not self.enabled or safe_worker_enabled() or not host_feature_enabled("subdirectory_hints"):
             return None  # hosted: the paths name the agent's sandbox; nothing is resolved here
+        if self._managed:
+            return self._executor_hints(tool_name, tool_args)
         if self._home_is_working_dir:
             return None
         all_hints = [h for d in self._extract_directories(tool_name, tool_args) if (h := self._load_hints_for_directory(d))]
         return "\n\n" + "\n\n".join(all_hints) if all_hints else None
 
+    def _reset_executor_directory(self, directory: str) -> None:
+        self.working_dir = PurePosixPath(directory)
+        self._home_is_working_dir = False
+        self._loaded_dirs = {self.working_dir}
+        self._loaded_digests = set()
+
+    def _executor_hints(self, tool_name, tool_args):
+        from agent.ssh_project_context import _priority_names, _selected_workspace
+        from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
+
+        if tool_name not in _COMMAND_TOOLS and not _PATH_ARG_KEYS.intersection(tool_args):
+            return None
+        try:
+            workspace = _selected_workspace()
+        except SshWorkspaceFsError:
+            return None
+        if workspace is None:
+            return None
+        if str(self.working_dir) != workspace.cwd:
+            self._reset_executor_directory(workspace.cwd)
+        hints = []
+        for directory in sorted(self._extract_directories(tool_name, tool_args)):
+            entries = _priority_names(workspace, directory, directory, _HINT_FILENAMES, 4 * _MAX_HINT_CHARS)
+            for _, path, content in entries:
+                if content:
+                    self._loaded_dirs.add(directory)
+                    if hint := self._format_hint(path, content):
+                        hints.append(hint)
+                    break
+        return "\n\n" + "\n\n".join(hints) if hints else None
+
     def _extract_directories(self, tool_name: str, args: dict[str, Any]) -> list:
         """Extract directory paths from tool call arguments."""
-        candidates: set[Path] = set()
+        candidates: set[Path | PurePosixPath] = set()
         for key in _PATH_ARG_KEYS:
             val = args.get(key)
             if isinstance(val, str) and val.strip():
@@ -229,13 +273,23 @@ class SubdirectoryHintTracker:
             self._extract_paths_from_command(cmd, candidates)
         return list(candidates)
 
-    def _add_path_candidate(self, raw_path: str, candidates: set[Path]):
+    def _add_path_candidate(self, raw_path: str, candidates: set[Path | PurePosixPath]):
         """Add a raw path's directory and its ancestors (up to ``_MAX_ANCESTOR_WALK``
         levels, stopping at the first already-loaded dir) so reading
         ``project/src/main.py`` still discovers ``project/AGENTS.md``."""
+        if self._managed:
+            if raw_path.startswith("~"):
+                return
+            path = PurePosixPath(posixpath.normpath(posixpath.join(str(self.working_dir), raw_path)))
+            for directory in (path, *path.parents)[:_MAX_ANCESTOR_WALK]:
+                if directory in self._loaded_dirs:
+                    break
+                if self._within_working_dir(directory) and not self._is_excluded(directory):
+                    candidates.add(directory)
+            return
         try:
             p = Path(raw_path).expanduser()
-            if not p.is_absolute():
+            if not p.is_absolute() and isinstance(self.working_dir, Path):
                 p = self.working_dir / p
             p = p.resolve()
             if p.suffix or (p.exists() and p.is_file()):
@@ -251,7 +305,7 @@ class SubdirectoryHintTracker:
         except (OSError, ValueError, RuntimeError):
             pass
 
-    def _extract_paths_from_command(self, cmd: str, candidates: set[Path]):
+    def _extract_paths_from_command(self, cmd: str, candidates: set[Path | PurePosixPath]):
         """Extract path-like tokens (contain / or .; not flags or URLs) from a shell command."""
         try:
             tokens = shlex.split(cmd)
@@ -268,7 +322,7 @@ class SubdirectoryHintTracker:
                 continue
             self._add_path_candidate(token, candidates)
 
-    def _within_working_dir(self, path: Path) -> bool:
+    def _within_working_dir(self, path: Path | PurePosixPath) -> bool:
         """Reject paths outside the working-dir tree: loading ~/.codex/AGENTS.md
         or ~/.claude/CLAUDE.md would mix another agent's instructions into this
         session. Falls back to an ancestor check when ``is_relative_to`` fails."""
@@ -290,7 +344,7 @@ class SubdirectoryHintTracker:
             return False
         return path not in self._loaded_dirs and self._within_working_dir(path) and not self._is_excluded(path)
 
-    def _is_excluded(self, path: Path) -> bool:
+    def _is_excluded(self, path: Path | PurePosixPath) -> bool:
         """True when a segment *below* the working dir is an excluded copy dir
         (a user deliberately working inside ``vendor/`` keeps that segment legitimate)."""
         try:
@@ -312,28 +366,30 @@ class SubdirectoryHintTracker:
                     continue
             except OSError:
                 continue
+            if not isinstance(self.working_dir, Path):
+                return None
             if (target := _resolved_hint_target(hint_path, _containment_root(self.working_dir, directory))) is None:
                 continue
             try:
                 content = (_read_text_with_timeout(target) or "").strip()
                 if not content:
                     continue
-                digest = _digest(content)
-                if digest in self._loaded_digests:
-                    logger.debug("Skipping duplicate hint content at %s (digest %s)", hint_path, digest[:12])
-                    return None
-                self._loaded_digests.add(digest)
-                # Same security scan as startup context loading.
-                content = _scan_context_content(content, filename)
-                rel_path = self._display_path(hint_path)
-                content = _truncate_content(
-                    content, filename, max_chars=_MAX_HINT_CHARS, read_path=rel_path, queue_warning=False,
-                )
-                logger.debug("Loaded subdirectory hints from %s: %s", directory, [rel_path])
-                return f"[Subdirectory context discovered: {rel_path}]\n{content}"  # first match wins per directory
+                return self._format_hint(hint_path, content)
             except Exception as exc:
                 logger.debug("Could not read %s: %s", hint_path, exc)
         return None
+
+    def _format_hint(self, path, content):
+        digest = _digest(content)
+        if digest in self._loaded_digests:
+            return None
+        self._loaded_digests.add(digest)
+        rel_path = self._display_path(path)
+        content = _truncate_content(
+            _scan_context_content(content, path.name), path.name, max_chars=_MAX_HINT_CHARS,
+            read_path=rel_path, queue_warning=False,
+        )
+        return f"[Subdirectory context discovered: {rel_path}]\n{content}"
 
     def _display_path(self, hint_path: Path) -> str:
         """Working-dir-relative, else ``~/``-relative (POSIX rendering so Windows
