@@ -406,14 +406,15 @@ def _parse_env_text(text: str) -> dict[str, str]:
     return {name: value for name, value in parse_dotenv_text(text) if value is not None}
 
 
-def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[str, str]:
+def load_env_file(env_path: Path, *, for_overwrite_check: bool = False, strict: bool = False) -> dict[str, str]:
     """THE ``.env`` tokenizer: every reader (profile scope, ``hermes_cli.config.load_env``, the dashboard
     scrub, skill secret capture, managed .env, setup prompts) parses through here so no two boundaries
     disagree on which keys/values a file defines. Dict only — never touches ``os.environ``. The text is
     tokenized by ``env_loader.parse_dotenv_text``, the parser ``load_hermes_dotenv`` publishes through:
     ``export`` prefix, ``#`` comments and quoted or multi-line values read the same in both. ``${VAR}``
     templates stay literal here; ``build_profile_secret_scope`` resolves them. A BOM is stripped so it
-    doesn't prefix the first key. Invalid UTF-8 decodes as latin-1, exactly like
+    doesn't prefix the first key. Strict readers distinguish an absent file from other read errors.
+    Invalid UTF-8 decodes as latin-1, exactly like
     ``env_loader._load_dotenv_with_fallback`` installs it into ``os.environ``. Absent/unreadable → ``{}``.
 
     A file in the home of a profile a plugin runs elsewhere (``hermes_cli.profiles_run_elsewhere``) also
@@ -433,11 +434,13 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
     try:
         with open(env_path, "rb") as handle:
             raw = handle.read()
-    except OSError:
+    except OSError as exc:
         # Gone or unreadable: drop any entry so a stale map cannot outlive the file. A read is no
         # write, so the invalidation generation stays (a home without .env would bump it per read).
         with _ENV_FILE_CACHE_LOCK:
             _ENV_FILE_CACHE.pop(key, None)
+        if strict and not isinstance(exc, FileNotFoundError):
+            raise
         return {}
 
     with _ENV_FILE_CACHE_LOCK:
