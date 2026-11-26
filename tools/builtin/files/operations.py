@@ -30,7 +30,7 @@ from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, m
 from tools import results as _results
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.binary import has_binary_extension
-from agent.file_safety import get_write_denied_error, ssh_read_protected_entries
+from agent.file_safety import get_write_denied_error
 from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
@@ -41,19 +41,11 @@ from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.utf16 import read_page_snippet
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
-from tools.file_operations_ssh_path import SSH_PATH_STATE
+from tools.file_operations_ssh_path import SSHFileOpsMixin, SSHPathState, read_ssh_utf16_output
 from tools.file_operations_ssh_search import run_ssh_search
 from tools.builtin.files import native as _native_io
 
 logger = logging.getLogger(__name__)
-
-
-class SSHPathState(NamedTuple):
-    path: str
-    kind: str
-    metadata: tuple[int, int, int, int, int] | None
-    read_denied: bool = False
-    secret_file: bool = False
 
 
 # --- Binary-content identification -------------------------------------------
@@ -536,7 +528,7 @@ class Shell:
             return segments[1:-1], None, result
 
 
-class ShellFileOperations(FileOperations):
+class ShellFileOperations(SSHFileOpsMixin, FileOperations):
     """File operations over any terminal backend exposing ``execute(command, cwd)``
     returning ``{"output": str, "returncode": int}``.
 
@@ -1006,94 +998,6 @@ class ShellFileOperations(FileOperations):
         encoded = base64.b64encode(snippet.encode("utf-8")).decode("ascii")
         return f"{py} -c \"import base64; exec(base64.b64decode('{encoded}').decode())\""
 
-    def _framed_ssh_file_output(self, snippet: str, *, stdin_data: str | None = None) -> str:
-        command = self._python_snippet_command(snippet, "python3 -I")
-        kwargs = {"stdin_data": stdin_data} if stdin_data is not None else {}
-        segments, status, reply = self._fenced_read(command, **kwargs)
-        if reply.exit_code != 0 or status != 0 or not segments:
-            raise ValueError("The SSH file operation could not verify the inspected path.")
-        return segments[0]
-
-    def _ssh_file_value(self, expression: str):
-        return json.loads(self._framed_ssh_file_output(SSH_PATH_STATE + f"\nprint(json.dumps({expression}))\n"))
-
-    def inspect_ssh_path(self, path: str, *, protect_read: bool = False) -> SSHPathState:
-        """Resolve and inspect a path in the SSH filesystem before a guarded operation."""
-        if not path.startswith(("/", "~")):
-            raise ValueError("Cannot determine the absolute SSH path. Use an absolute executor path.")
-        protected = ssh_read_protected_entries() if protect_read else None
-        try:
-            resolved, kind, info, denied, secret = self._ssh_file_value(f"inspect_path({path!r}, {protected!r})")
-            if not isinstance(resolved, str) or not resolved.startswith("/"):
-                raise ValueError
-            if type(denied) is not bool or type(secret) is not bool:
-                raise ValueError
-            if kind == "absent" and info is None:
-                return SSHPathState(resolved, kind, None, denied, secret)
-            if kind not in ("regular", "directory", "special"):
-                raise ValueError
-            if not isinstance(info, list) or len(info) != 5 or any(type(value) is not int for value in info):
-                raise ValueError
-            return SSHPathState(resolved, kind, tuple(info), denied, secret)
-        except (TypeError, ValueError):
-            raise ValueError(f"Could not inspect SSH file state for {path!r}.") from None
-
-    def read_inspected_ssh_file(self, state: SSHPathState, offset: int, limit: int) -> ReadResult:
-        """Read the page and digest from the same executor file descriptor."""
-        if state.kind == "absent":
-            return self._suggest_similar_files(state.path, ssh_path=True)
-        if state.kind != "regular" or state.metadata is None:
-            return self._not_regular_error(state.path)
-        file_size = state.metadata[2]
-        if self._is_image(state.path):
-            return self._image_redirect_result(file_size)
-        from tools.results import get_max_line_length  # health: allow PLC0415 -- lazy import matches sibling file_operations methods
-
-        end = offset + limit - 1
-        clamp = 4 * get_max_line_length() + 1
-        try:
-            encoded, encoded_sample, total, newline, observed_size, digest = self._ssh_file_value(
-                f"read_page({state.path!r}, {state.metadata!r}, {offset}, {end}, {clamp})")
-            if type(total) is not int or type(newline) is not bool or type(observed_size) is not int:
-                raise ValueError
-            page_bytes = base64.b64decode(encoded, validate=True)
-            page = page_bytes.decode("utf-8", "replace")
-            sample = base64.b64decode(encoded_sample, validate=True)
-            checksum = bytes.fromhex(digest)
-            if len(checksum) != hashlib.sha256().digest_size:
-                raise ValueError
-        except (TypeError, ValueError):
-            return ReadResult(error=f"Could not read the inspected SSH file {state.path!r}. Read it again before editing.")
-        if self._is_likely_binary_bytes(sample):
-            text = self._try_read_utf16(state.path, offset, limit, observed_size, ssh_state=state)
-            if text is not None:
-                return text
-            return ReadResult(is_binary=True, file_size=observed_size,
-                              error=f"Cannot read binary file '{state.path}' ({describe_binary_file(sample, observed_size)}).")
-        display = _strip_terminal_fence_leaks(page)
-        read_result = self._assemble_read_result(
-            display, offset=offset, end_line=end, total_lines=total,
-            file_size=observed_size, file_ends_with_newline=newline,
-        )
-        if observed_size == file_size and display == page and page.encode("utf-8") == page_bytes:
-            read_result._snapshot = (*state.metadata, checksum)
-        return read_result
-
-    def read_inspected_ssh_bytes(self, state: SSHPathState, maximum: int) -> ReadResult:
-        """Supply a document extractor with bytes from the inspected regular file."""
-        if state.kind != "regular" or state.metadata is None:
-            return self._not_regular_error(state.path)
-        file_size = state.metadata[2]
-        if file_size > maximum:
-            return ReadResult(error=f"SSH file exceeds the {maximum}-byte read limit.", file_size=file_size)
-        try:
-            encoded = self._ssh_file_value(f"read_bytes({state.path!r}, {state.metadata!r}, {maximum})")
-            if not isinstance(encoded, str):
-                raise ValueError
-        except (TypeError, ValueError):
-            return ReadResult(error=f"Could not read the inspected SSH file {state.path!r}.")
-        return ReadResult(base64_content=encoded, file_size=file_size, is_binary=True)
-
     def _try_read_utf16(self, path: str, offset: int, limit: int,
                         file_size: int, *, ssh_state: SSHPathState | None = None) -> Optional[ReadResult]:
         """Read ``path`` as UTF-16 transcoded to UTF-8, or None (caller falls back
@@ -1102,53 +1006,8 @@ class ShellFileOperations(FileOperations):
         if has_binary_extension(path) or file_size > self._UTF16_MAX_BYTES:
             return None
         if ssh_state is not None:
-            opener = f"open_regular(p, {ssh_state.metadata!r})"
-            snippet = SSH_PATH_STATE + (
-                "import sys, json, os\n"
-                f"p = {path!r}\n"
-                f"offset = {int(offset)}\n"
-                f"limit = {int(limit)}\n"
-                f"MAX = {self._UTF16_MAX_BYTES}\n"
-                f"SAMPLE = {self._UTF16_SAMPLE_BYTES}\n"
-                "try:\n"
-                "    size = os.path.getsize(p)\n"
-                "    if size > MAX:\n"
-                "        print('HERMES_UTF16:NO'); sys.exit(0)\n"
-                f"    with {opener} as f:\n"
-                "        data = f.read()\n"
-                "    sample = data[:SAMPLE]\n"
-                "    enc = None\n"
-                "    if sample[:2] == b'\\xfe\\xff':\n"
-                "        enc = 'utf-16-be'\n"
-                "    elif sample[:2] == b'\\xff\\xfe':\n"
-                "        enc = 'utf-16-le'\n"
-                "    else:\n"
-                "        odd = sum(1 for i in range(1, len(sample), 2) if sample[i] == 0)\n"
-                "        even = sum(1 for i in range(0, len(sample), 2) if sample[i] == 0)\n"
-                "        if even == 0 and odd >= 2:\n"
-                "            enc = 'utf-16-le'\n"
-                "        elif odd == 0 and even >= 2:\n"
-                "            enc = 'utf-16-be'\n"
-                "    if enc is None:\n"
-                "        print('HERMES_UTF16:NO'); sys.exit(0)\n"
-                "    text = data.decode(enc, 'replace')\n"
-                "    if text[:1] == '\\ufeff':\n"
-                "        text = text[1:]\n"
-                "    text = text.replace('\\r\\n', '\\n')\n"
-                "    lines = text.split('\\n')\n"
-                "    if len(lines) > 1 and lines[-1] == '':\n"
-                "        lines.pop()\n"
-                "    total = len(lines)\n"
-                "    sel = lines[offset - 1: offset - 1 + limit]\n"
-                "    out = {'total_lines': total, 'encoding': enc, 'lines': sel}\n"
-                "    print('HERMES_UTF16:OK')\n"
-                "    print(json.dumps(out, ensure_ascii=True))\n"
-                "except Exception:\n"
-                "    print('HERMES_UTF16:NO'); sys.exit(0)\n"
-            )
-            try:
-                stdout = self._framed_ssh_file_output(snippet)
-            except ValueError:
+            stdout = read_ssh_utf16_output(self, path, offset, limit, ssh_state)
+            if stdout is None:
                 return None
         else:
             snippet = read_page_snippet(
@@ -1573,40 +1432,6 @@ class ShellFileOperations(FileOperations):
             content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=hint,
             truncated_lines=True if truncated_lines else None)
-
-    def _unicode_variant_match(self, path: str, *, ssh_path: bool = False) -> Optional[str]:
-        """On-disk spelling of a file whose name is unicode-equivalent to ``path``
-        (``filename_match_key``). Returns the entry only when EXACTLY one
-        matches — several candidates = homoglyph collision, guessing would read the
-        wrong file."""
-        path_module = posixpath if ssh_path else os.path
-        dir_path = path_module.dirname(path) or "."
-        filename = path_module.basename(path)
-        if not filename:
-            return None
-        target = filename_match_key(filename)
-        if ssh_path:
-            entries = self._ssh_directory_names(dir_path)
-        else:
-            ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(dir_path)} 2>/dev/null")
-            if ls_result.exit_code != 0 or not ls_result.stdout.strip():
-                return None
-            entries = _strip_terminal_fence_leaks(ls_result.stdout).splitlines()
-        candidates = [
-            entry for entry in entries
-            if entry and entry != filename and filename_match_key(entry) == target]
-        if len(candidates) == 1:
-            return path_module.join(dir_path, candidates[0]) if dir_path != "." or "/" in path else candidates[0]
-        return None
-
-    def _ssh_directory_names(self, path: str, limit: int | None = None) -> list[str]:
-        try:
-            entries = self._ssh_file_value(f"directory_names({path!r}, {limit!r})")
-        except ValueError:
-            return []
-        if not isinstance(entries, list) or not all(isinstance(name, str) and "/" not in name for name in entries):
-            return []
-        return entries
 
     def _suggest_similar_files(self, path: str, *, ssh_path: bool = False) -> ReadResult:
         """"File not found" result listing up to 5 similar names from the same directory."""

@@ -29,6 +29,7 @@ from agent.coding_context import project_facts_for
 from agent.verification_evidence import mark_workspace_edited
 from terminal_backends.hosted_scope import current_sandbox_key, hosted_scope
 from terminal_backends.workspace_paths import _authoritative_workspace_root, _resolve_path_for_task
+from tools.builtin.files import state as file_state
 from tools.builtin.files.state import _evict_oldest
 
 logger = logging.getLogger("tools.builtin.files.tool")
@@ -262,16 +263,6 @@ def _bump_consecutive(task_data: dict, key: tuple) -> int:
     return task_data["consecutive"]
 
 
-def _view_metadata_drifted(path: str, view: file_state.View) -> bool:
-    if path.startswith("ssh://"):
-        return False
-    prefix = file_state.version_metadata_prefix(view.version)
-    if prefix is None:
-        return False
-    meta = _file_metadata(path)
-    if meta is None:
-        return True
-    return ":".join(str(x) for x in meta) != prefix
 def reset_file_dedup(task_id: str | None = None):
     """Advance the read-dedup generation after context compression.
 
