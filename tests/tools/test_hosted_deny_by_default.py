@@ -467,3 +467,32 @@ def test_an_idle_hosted_sandbox_is_never_destroyed(provider, monkeypatch):
     monkeypatch.delattr(c.RecordingSandboxEnvironment, "stop_idle")
     _cleanup_inactive_envs(lifetime_seconds=300)
     assert not [call for call in provider.calls if call.op == "cleanup"], provider.calls
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_hosted_prompt_omits_managed_workspace_even_when_pinned(monkeypatch, pinned):
+    from agent import coding_context, prompt_builder, system_prompt
+
+    calls = []
+
+    def managed():
+        calls.append("managed")
+        return True
+
+    monkeypatch.setattr("hermes_cli.main_resume_args.uses_managed_executor", managed)
+    monkeypatch.setattr("agent.runtime_cwd.scope_terminal_cwd", lambda: "/workspace")
+    monkeypatch.setattr("agent.ssh_project_context.executor_coding_workspace", lambda: ("/workspace", "private"))
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: {"agent": {"coding_context": "on"}})
+    agent = SimpleNamespace(valid_tool_names={"terminal"}, platform="cli", model="fixture", skip_context_files=False)
+    monkeypatch.setattr(prompt_builder, "_tenv_read", lambda key, *_: "ssh" if key == "TERMINAL_ENV" else "")
+    if pinned:
+        agent._frozen_workspace_snapshot = ("ssh:/workspace", "private")
+    with bind_state(A):
+        prefix, workspace, _ = system_prompt._coding_parts(agent)
+        assert prefix and not workspace
+        assert not any(system_prompt._context_files_part(agent, None, True))
+        assert not coding_context.resolve_runtime_mode(platform="cli", config={}).is_coding
+        assert "/workspace" not in prompt_builder.build_environment_hints()
+        assert system_prompt._plugin_session_info(agent)["cwd"] == ""
+    assert not calls
+    assert system_prompt._coding_parts(agent)[1] == ["private"]
