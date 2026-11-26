@@ -3491,6 +3491,8 @@ webapp:
   host: 127.0.0.1    # 127.0.0.1, ::1, localhost, 0.0.0.0, ::, or one IP of this machine (remote binds require sign-in)
   port: 9120         # fixed port so browser URLs stay stable across gateway restarts
   public_url: ""     # external https:// URL served by a reverse proxy or tunnel (always requires sign-in)
+  terminal_environment: gateway  # gateway | executor (open Webapp terminals on each profile's terminal.backend: ssh)
+  executor_ssh_config: ""        # optional absolute OpenSSH -F file for Webapp SSH executor terminals
 ```
 
 - `enabled` — turns the Webapp listener on or off. `hermes webapp` sets this to `true` automatically; manual edits take effect after `hermes gateway restart`.
@@ -3501,6 +3503,8 @@ webapp:
   - **Rejected addresses:** hostnames, non-standard loopback (`127.0.0.2`), broadcast/multicast/reserved ranges (`255.255.255.255`, `224.0.0.1`, `240.0.0.1`, `0.0.0.x`), IPv6 link-local (`fe80::1`, `fe80::1%eth0`), and IPv4-mapped IPv6 addresses keep the Webapp off. Only a unicast interface address qualifies (IPv4 link-local `169.254.x.x` is allowed).
 - `port` — default `9120`. A standalone agent with its own gateway needs its own port; **Settings → Web Access → Start** picks the first free port above `9120` when unset and saves it here without overwriting an explicit value. If the port is already in use, the gateway serves native clients only, rotates the browser session credential (so open tabs need `hermes webapp` once the port is free), and reports the conflict in `hermes webapp --status`.
 - `public_url` — the external `http://` or `https://` address a reverse proxy or tunnel serves (forwarding to `host:port`). Setting it engages the Webapp sign-in gate even on a loopback `host`, adds that hostname to the allowed `Host`/`Origin` list, and sets the OAuth callback base URL (`<public_url>/auth/callback`). Credentials, query strings, and fragments are rejected. `dashboard.public_url` applies only to the deprecated `hermes dashboard` and is ignored here, while `dashboard.trusted_proxies` *does* apply so the Webapp trusts `X-Forwarded-*` headers from proxies outside loopback ([Docker → Behind a tunnel or reverse proxy](./docker.md#webapp-behind-a-proxy)).
+- `terminal_environment` — `gateway` (default) opens Webapp terminal tabs on the serving gateway; `executor` opens them on each selected profile's `terminal.backend: ssh` destination ([Desktop → SSH executor terminals](./desktop.md#ssh-executor-terminals)). Read from the launch profile at Webapp start.
+- `executor_ssh_config` — optional absolute OpenSSH `-F` configuration path used with strict host-key checking and disabled forwarding when `terminal_environment: executor` prepares and opens SSH shells.
 
 Sign-in turns on whenever `host` is non-loopback or `public_url` is set. Behind the gate, `hermes webapp` opens the Webapp's address directly (one-use launch links are only for unauthenticated loopback binds). Local native clients (CLI, TUI, and Desktop app) connect over the gateway's local socket and do not go through browser sign-in.
 
