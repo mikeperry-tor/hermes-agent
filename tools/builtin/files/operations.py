@@ -36,7 +36,10 @@ from tools.builtin.files.models import (
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
-from tools.file_operations_ssh_path import SSH_PATH_STATE
+from tools.file_operations_ssh_path import (
+    SSH_PATH_STATE, read_inspected_ssh_bytes as _read_inspected_ssh_bytes,
+    read_inspected_ssh_file as _read_inspected_ssh_file,
+)
 from tools.file_operations_ssh_search import run_ssh_search
 from tools.builtin.files import native as _native_io
 
@@ -993,59 +996,11 @@ class ShellFileOperations(FileOperations):
 
     def read_inspected_ssh_file(self, state: SSHPathState, offset: int, limit: int) -> ReadResult:
         """Read the page and digest from the same executor file descriptor."""
-        if state.kind == "absent":
-            return self._suggest_similar_files(state.path, ssh_path=True)
-        if state.kind != "regular" or state.metadata is None:
-            return self._not_regular_error(state.path)
-        file_size = state.metadata[2]
-        if self._is_image(state.path):
-            return self._image_redirect_result(file_size)
-        from tools.results import get_max_line_length  # health: allow PLC0415 -- lazy import matches sibling file_operations methods
-
-        end = offset + limit - 1
-        clamp = 4 * get_max_line_length() + 1
-        try:
-            encoded, encoded_sample, total, newline, observed_size, digest = self._ssh_file_value(
-                f"read_page({state.path!r}, {state.metadata!r}, {offset}, {end}, {clamp})")
-            if type(total) is not int or type(newline) is not bool or type(observed_size) is not int:
-                raise ValueError
-            page_bytes = base64.b64decode(encoded, validate=True)
-            page = page_bytes.decode("utf-8", "replace")
-            sample = base64.b64decode(encoded_sample, validate=True)
-            checksum = bytes.fromhex(digest)
-            if len(checksum) != hashlib.sha256().digest_size:
-                raise ValueError
-        except (TypeError, ValueError):
-            return ReadResult(error=f"Could not read the inspected SSH file {state.path!r}. Read it again before editing.")
-        if self._is_likely_binary_bytes(sample):
-            text = self._try_read_utf16(state.path, offset, limit, observed_size, ssh_state=state)
-            if text is not None:
-                return text
-            return ReadResult(is_binary=True, file_size=observed_size,
-                              error=f"Cannot read binary file '{state.path}' ({describe_binary_file(sample, observed_size)}).")
-        display = _strip_terminal_fence_leaks(page)
-        read_result = self._assemble_read_result(
-            display, offset=offset, end_line=end, total_lines=total,
-            file_size=observed_size, file_ends_with_newline=newline,
-        )
-        if observed_size == file_size and display == page and page.encode("utf-8") == page_bytes:
-            read_result._snapshot = (*state.metadata, checksum)
-        return read_result
+        return _read_inspected_ssh_file(self, state, offset, limit)
 
     def read_inspected_ssh_bytes(self, state: SSHPathState, maximum: int) -> ReadResult:
         """Supply a document extractor with bytes from the inspected regular file."""
-        if state.kind != "regular" or state.metadata is None:
-            return self._not_regular_error(state.path)
-        file_size = state.metadata[2]
-        if file_size > maximum:
-            return ReadResult(error=f"SSH file exceeds the {maximum}-byte read limit.", file_size=file_size)
-        try:
-            encoded = self._ssh_file_value(f"read_bytes({state.path!r}, {state.metadata!r}, {maximum})")
-            if not isinstance(encoded, str):
-                raise ValueError
-        except (TypeError, ValueError):
-            return ReadResult(error=f"Could not read the inspected SSH file {state.path!r}.")
-        return ReadResult(base64_content=encoded, file_size=file_size, is_binary=True)
+        return _read_inspected_ssh_bytes(self, state, maximum)
 
     def _try_read_utf16(self, path: str, offset: int, limit: int,
                         file_size: int, *, ssh_state: SSHPathState | None = None) -> Optional[ReadResult]:
