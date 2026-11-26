@@ -714,3 +714,151 @@ class TestHeicDetection:
         path, _mime, err = vt._normalize_to_supported_image(broken, "image/avif")
         assert path is None
         assert "AV1" in err or "Pillow" in err
+
+
+class TestManagedExecutorMediaCache:
+    @staticmethod
+    def _enable_managed_ssh(monkeypatch, home: Path):
+        import agent.ssh_context_references as ssh_refs
+        import hermes_cli.main_resume_args as resume_args
+
+        isrc = _reload(monkeypatch, home)
+        monkeypatch.setattr(resume_args, "uses_managed_executor", lambda: True)
+        monkeypatch.setattr(ssh_refs, "reference_workspace", lambda _cwd=None: None)
+        return isrc
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("subdir", [
+        "cache/images",
+        "image_cache",
+        "cache/browser-use/screenshots",
+        "cache/vision",
+        "temp_vision_images",
+        "cache/generated",
+        "cache/screenshots",
+        "images",
+    ])
+    async def test_allowed_profile_image_caches_resolve_without_ssh(self, tmp_path, monkeypatch, subdir):
+        home = tmp_path / "hermes"
+        isrc = self._enable_managed_ssh(monkeypatch, home)
+        target = home / subdir / "capture.png"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(PNG)
+
+        res = await isrc.resolve_image_source(str(target), isrc.ResolveContext())
+        assert res.data == PNG
+        assert res.mime == "image/png"
+        assert res.origin == "file"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("subdir", ["cache/videos", "cache/video"])
+    async def test_video_caches_respect_permitted_media_kind(self, tmp_path, monkeypatch, subdir):
+        home = tmp_path / "hermes"
+        isrc = self._enable_managed_ssh(monkeypatch, home)
+        clip = home / subdir / "clip.mp4"
+        clip.parent.mkdir(parents=True, exist_ok=True)
+        clip.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 16)
+
+        with pytest.raises(isrc.NotAnImage):
+            await isrc.resolve_image_source(str(clip), isrc.ResolveContext(), permitted=("image",))
+        res = await isrc.resolve_image_source(str(clip), isrc.ResolveContext(), permitted=("video",))
+        assert res.mime == "video/mp4"
+        assert res.origin == "file"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("relpath", [
+        "attachments/session-hash/upload.png",
+        "cache/computer_use/elements.png",
+        "cache/web/page.png",
+        "cache/documents/doc.png",
+        "cache/spillover/out.png",
+        "cache/browser-use/lightpanda/shot.png",
+        "profiles/other/cache/images/other.png",
+    ])
+    async def test_non_media_attachments_and_other_profiles_stay_blocked(self, tmp_path, monkeypatch, relpath):
+        home = tmp_path / "hermes"
+        isrc = self._enable_managed_ssh(monkeypatch, home)
+        blocked = home / relpath
+        blocked.parent.mkdir(parents=True, exist_ok=True)
+        blocked.write_bytes(PNG)
+
+        with pytest.raises(isrc.SourceNotFound):
+            await isrc.resolve_image_source(str(blocked), isrc.ResolveContext())
+
+    @pytest.mark.asyncio
+    async def test_symlinks_traversal_credentials_tilde_and_relative_paths_stay_confined(self, tmp_path, monkeypatch):
+        home = tmp_path / "hermes"
+        isrc = self._enable_managed_ssh(monkeypatch, home)
+        cache_dir = home / "cache" / "images"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
+        real_inside = cache_dir / "real.png"
+        real_inside.write_bytes(PNG)
+        outside = tmp_path / "outside.png"
+        outside.write_bytes(PNG)
+
+        link_inside = cache_dir / "link_inside.png"
+        link_inside.symlink_to(real_inside)
+        link_outside = cache_dir / "link_outside.png"
+        link_outside.symlink_to(outside)
+
+        for candidate in (
+            str(link_inside),
+            str(link_outside),
+            str(cache_dir / ".." / ".." / "outside.png"),
+            str(home / ".env"),
+        ):
+            with pytest.raises(isrc.SourceNotFound):
+                await isrc.resolve_image_source(candidate, isrc.ResolveContext())
+
+        secret_in_cache = cache_dir / ".env"
+        secret_in_cache.write_bytes(PNG)
+        with pytest.raises(isrc.SourceUnsafe):
+            await isrc.resolve_image_source(str(secret_in_cache), isrc.ResolveContext())
+
+        tilde_allowed = await isrc.resolve_image_source("~/.hermes/cache/images/real.png", isrc.ResolveContext())
+        assert tilde_allowed.data == PNG and tilde_allowed.mime == "image/png"
+
+        for blocked_tilde in (
+            "~/.hermes/attachments/session-hash/upload.png",
+            "~/.hermes/cache/web/page.png",
+            "~/.hermes/.env",
+            "~/outside.png",
+        ):
+            with pytest.raises(isrc.SourceUnsafe):
+                await isrc.resolve_image_source(blocked_tilde, isrc.ResolveContext())
+
+        with pytest.raises(isrc.SourceNotFound):
+            await isrc.resolve_image_source("cache/images/real.png", isrc.ResolveContext())
+
+    def test_managed_child_images_respects_active_profile_cache_boundary(self, tmp_path, monkeypatch):
+        from tools.delegate_tool_workspace import managed_child_images
+
+        home = tmp_path / "hermes"
+        other_home = tmp_path / "other_hermes"
+        self._enable_managed_ssh(monkeypatch, home)
+
+        same_shot = home / "cache" / "images" / "computer_use_a.png"
+        same_shot.parent.mkdir(parents=True, exist_ok=True)
+        same_shot.write_bytes(PNG)
+
+        other_shot = other_home / "cache" / "images" / "computer_use_b.png"
+        other_shot.parent.mkdir(parents=True, exist_ok=True)
+        other_shot.write_bytes(PNG)
+
+        native_result = managed_child_images(
+            "inspect", [str(same_shot), str(other_shot)], [], [], native=True, session_id="s1",
+        )
+        assert isinstance(native_result, list)
+        assert len(native_result) == 2
+        assert str(same_shot.resolve()) in native_result[0]["text"]
+        assert str(other_shot) not in native_result[0]["text"]
+        assert native_result[1]["image_url"]["url"].startswith("data:image/")
+
+        text_result = managed_child_images(
+            "inspect", [str(same_shot), str(other_shot)], [], [], native=False, session_id="s1",
+        )
+        assert isinstance(text_result, str)
+        assert str(same_shot.resolve()) in text_result
+        assert str(other_shot) not in text_result
+        assert "Use vision_analyze to inspect these images." in text_result
