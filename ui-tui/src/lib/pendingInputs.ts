@@ -22,6 +22,7 @@ import { threadId } from 'node:worker_threads'
 import type { SubmissionDestination } from '../app/submissionDestination.js'
 import type { QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
+import { hasShellSubmission } from '../protocol/paste.js'
 
 import { mkdirUnderHome } from './profileHome.js'
 
@@ -711,7 +712,16 @@ export function loadPendingInputs(destination: SubmissionDestination, durableRes
         return []
       }
 
-      return ownedBy(record, destination, durableResume) ? [fromRecord(record)] : []
+      if (!ownedBy(record, destination, durableResume)) {
+        return []
+      }
+
+      // A fresh client can show an unfinished shell draft, but replay needs
+      // another operator action since shell commands have side effects.
+      const item = fromRecord(record)
+      const shellDraft = record.preparedText === undefined && hasShellSubmission(record.display, record.text)
+
+      return [{ ...item, failed: Boolean(item.failed) || shellDraft }]
     })
     .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
 }
