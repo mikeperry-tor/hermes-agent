@@ -969,7 +969,7 @@ export function useMainApp(gw: GatewayClient) {
 
   sysRef.current = sys
 
-  const { dispatchSubmission, send, sendQueued, submit, submitLiteral } = useSubmission({
+  const { cancelShell, dispatchSubmission, send, sendQueued, submit, submitLiteral } = useSubmission({
     appendMessage,
     composerActions,
     composerRefs,
@@ -982,7 +982,6 @@ export function useMainApp(gw: GatewayClient) {
   })
 
   submitLiteralRef.current = submitLiteral
-
   useDrainQueueOnSettle(ui, composerActions, composerRefs, sendQueued)
   const promptSuggestion = usePromptSuggestion(ui, composerState, voiceRecording || voiceProcessing)
   const liveInputRef = useRef(composerState.input)
@@ -991,6 +990,7 @@ export function useMainApp(gw: GatewayClient) {
     actions: {
       appendMessage,
       cancelClarify,
+      cancelShell,
       countPrompts: () => historyItemsRef.current.filter(msg => msg.role === 'user' && !msg.kind).length,
       die,
       dispatchSubmission,
