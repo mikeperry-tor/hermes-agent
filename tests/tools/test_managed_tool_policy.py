@@ -951,3 +951,14 @@ def test_cli_banner_probes_only_permitted_tools_in_mixed_and_denied_toolsets(pol
     finally:
         for name in (denied, denied_only, allowed):
             registry.deregister(name)
+
+
+def test_setup_mcp_inline_shim_respects_disabled_manage_connections(policy):
+    from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+
+    policy('tools:\n  disabled: [manage_connections]\n')
+    agent = SimpleNamespace(connection_callback=None)
+    ctx = InlineToolContext(effective_task_id='t_shim')
+    result = json.loads(INLINE_TOOL_EXECUTORS['setup_mcp'](
+        agent, {'action': 'install', 'server': 'example'}, ctx))
+    assert result == {'error': 'This tool is disabled by managed deployment policy.'}

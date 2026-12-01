@@ -295,7 +295,9 @@ def _setup_beat(agent, args: dict, ctx: InlineToolContext) -> Any:
 def _setup_mcp_shim(agent, args: dict, ctx: InlineToolContext) -> Any:
     # Replay shim for conversations whose cached prompt still names setup_mcp.
     # Not in _LEGACY_TOOL_ALIASES: inline tools bypass handle_function_call.
-    return _manage_connections(agent, {
+    # Route through INLINE_TOOL_EXECUTORS["manage_connections"] so disabling
+    # manage_connections in managed policy also refuses legacy setup_mcp calls.
+    return INLINE_TOOL_EXECUTORS["manage_connections"](agent, {
         "action": args.get("action", "install"),
         "connectors": [{"name": args.get("server", ""), "mcp": True}],
     }, ctx)
