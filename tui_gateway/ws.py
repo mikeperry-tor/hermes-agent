@@ -9,6 +9,7 @@ import asyncio
 import collections
 import contextlib
 import concurrent.futures
+from dataclasses import dataclass
 import json
 import logging
 import socket
@@ -471,6 +472,21 @@ class _LaneStalled(Exception):
     """Raised when a WS reader/held-lane admission wait stays parked past _WS_READER_PARK_DEADLINE_S."""
 
 
+@dataclass
+class _PendingShell:
+    session_id: str
+    profile: str | None
+    task: asyncio.Task | None = None
+    cancelled: bool = False
+
+    def cancel(self) -> None:
+        if self.cancelled:
+            return
+        self.cancelled = True
+        if self.task is not None:
+            self.task.cancel()
+
+
 def _cancelling() -> bool:
     """True when the running task (the connection) is being cancelled: server shutdown."""
     task = asyncio.current_task()
@@ -516,6 +532,7 @@ class _WSDispatchLanes:
         self.lane_stalled = False
         self.dispatch_crashes = self.send_failures = 0
         self.pending: asyncio.Queue = asyncio.Queue(maxsize=_WS_DISPATCH_QUEUE_MAX)
+        self.pending_shells: dict[int, _PendingShell] = {}
         self.control_pending: asyncio.Queue = asyncio.Queue(maxsize=_WS_CONTROL_QUEUE_MAX)
         self.dispatcher: asyncio.Task | None = None
         self.control_dispatcher: asyncio.Task | None = None
@@ -563,6 +580,24 @@ class _WSDispatchLanes:
     def error(code: int, message: str, req_id: Any) -> dict:
         return {"jsonrpc": "2.0", "error": {"code": code, "message": message}, "id": req_id}
 
+    async def _dispatch_shell(self, req: dict, shell: _PendingShell) -> Any:
+        transport = self.transport
+        assert transport is not None
+        try:
+            if not shell.cancelled:
+                shell.task = asyncio.create_task(_dispatch_request(self.authority_connection, req, "shell.exec", transport))
+                try:
+                    return await shell.task
+                except asyncio.CancelledError:
+                    current = asyncio.current_task()
+                    if not shell.cancelled or (current is not None and current.cancelling()):
+                        raise
+            if not self.client_gone.is_set():
+                return self.error(4001, "command_interrupted", req.get("id"))
+            return None
+        finally:
+            self.pending_shells.pop(id(req), None)
+
     async def dispatch_one(self, req: Any) -> None:
         """Dispatch one request and write its inline reply."""
         req_id = req.get("id") if isinstance(req, dict) else None
@@ -573,7 +608,10 @@ class _WSDispatchLanes:
         # writes the response itself via transport.write (a separate thread, so that is the safe
         # path). Inline handlers return the response dict, written here from the loop.
         try:
-            resp = await _dispatch_request(self.authority_connection, req, req_method, transport)
+            if shell := self.pending_shells.get(id(req)):
+                resp = await self._dispatch_shell(req, shell)
+            else:
+                resp = await _dispatch_request(self.authority_connection, req, req_method, transport)
         # health: allow BLE001 -- dispatch boundary: logs the traceback (_log.exception) and answers -32603
         except Exception:
             self.dispatch_crashes += 1
@@ -625,7 +663,8 @@ class _WSDispatchLanes:
             del self.held_waiting[key]  # dispatching from here on: a later disconnect lets these frames finish
             frames = self.held[key]
             if key in self.held_dropped:
-                for _ in frames:
+                for frame in frames:
+                    self.pending_shells.pop(id(frame), None)
                     self.held_room.release()
                 frames.clear()
             while frames:
@@ -714,6 +753,27 @@ class _WSDispatchLanes:
 
     async def queue_request(self, req: Any) -> None:
         """Route one frame read off the socket onto its lane (the reader parks while a lane is full)."""
+        if self.authority_connection is not None and isinstance(req, dict):
+            method, params = req.get("method"), req.get("params")
+            sid = params.get("session_id") if isinstance(params, dict) else None
+            profile = params.get("profile") if isinstance(params, dict) else None
+            valid_profile = profile is None or isinstance(profile, str)
+            if method == "shell.cancel":
+                # The reply must pass the serial lane while it waits for shell.exec. This
+                # socket can only cancel requests that it submitted for this session.
+                if (not isinstance(params, dict) or not isinstance(sid, str) or not sid or not valid_profile
+                        or set(params) - {"session_id", "profile"}):
+                    response = self.error(4001, "invalid_params", req.get("id"))
+                else:
+                    for shell in self.pending_shells.values():
+                        if shell.session_id == sid and shell.profile == (profile or None):
+                            shell.cancel()
+                    response = {"jsonrpc": "2.0", "id": req.get("id"), "result": {}}
+                await self.reply(response, "send_failed_after_shell_cancel", "ws shell cancel reply failed peer=%s",
+                                 self.peer)
+                return
+            if method == "shell.exec" and isinstance(sid, str) and sid and valid_profile:
+                self.pending_shells[id(req)] = _PendingShell(sid, profile or None)
         if _answers_open_request(req):
             await self.dispatch_one(req)
             return
@@ -793,6 +853,8 @@ class _WSDispatchLanes:
         that already dispatches keeps going (a viewer leaving never stops a turn)."""
         self.client_gone.set()
         self.held_dropped.update(key for key, started in self.held_waiting.items() if not started.is_set())
+        for shell in self.pending_shells.values():
+            shell.cancel()
 
     async def shutdown(self) -> None:
         """End every lane. A normal disconnect lets in-flight work and queued frames finish (a control

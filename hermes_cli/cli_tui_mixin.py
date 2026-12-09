@@ -927,9 +927,17 @@ class CLITuiMixin:
             event.app.exit()
 
     def _tui_handle_ctrl_c(self, event):
-        """Ctrl+C priority: cancel voice recording → foreground UI/overlay prompt or the newest wait on the gateway
+        """Ctrl+C priority: cancel the executor shell while keeping the draft → close backtrack
+        → cancel voice recording → foreground UI/overlay prompt or the newest wait on the gateway
         (stop_newest_wait) → clear a typed draft, even mid-run (a correction must never kill the turn) →
         interrupt the running agent → force exit (second press within 2s) → when idle and empty, exit."""
+        interrupt_shell = getattr(self, "_operator_shell_interrupt", None)
+        if interrupt_shell is not None:
+            interrupt_shell()
+            return
+        if getattr(self, "_backtrack_state", None):
+            self._close_backtrack_picker()  # ty: ignore[missing-attribute]
+            return
         now = time.time()
         if self._tui_cancel_voice_recording(event):
             return
@@ -1427,7 +1435,7 @@ class CLITuiMixin:
         has_images = bool(self._attached_images)
         if not (text or has_images):
             return
-        if self._tui_enter_inline_command(event, text, has_images):
+        if self._tui_enter_inline_command(event.app, buf, text, has_images):
             return
         # Snapshot and clear attached images; bundle text + images as a tuple when present.
         images = list(self._attached_images)
@@ -1446,10 +1454,10 @@ class CLITuiMixin:
         self._inline_pastes(buf)
         buf.reset(append_to_history=True)
 
-    def _tui_enter_inline_command(self, event, text: str, has_images: bool) -> bool:
+    def _tui_enter_inline_command(self, app, buf, text: str, has_images: bool) -> bool:
         """Run /model, /steer, /bg, /btw, /stop and mid-turn plugin commands at once (see
         :mod:`hermes_cli.cli_tui.inline_commands`); True when handled."""
-        return enter_inline_command(self, event, text, has_images)
+        return enter_inline_command(self, app, buf, text, has_images)
 
     def _tui_enter_while_busy(self, text: str, images: list, payload, mode: str | None = None) -> None:
         """Route a submission typed while the agent runs, per ``busy_input_mode``.
