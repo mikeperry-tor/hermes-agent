@@ -2624,18 +2624,17 @@ def save_env_value_secure(key: str, value: str) -> dict[str, Any]:
 
 
 def reload_env() -> int:
-    """Re-read .env into os.environ (returns the change count); drop a removed var Hermes knows, unless unreadable."""
+    """Reload the profile dotenv, preserving managed and launch-supplied values, and count changes."""
     from hermes_cli.config_env_routing import loaded_plugin_env
-    from hermes_cli.env_loader import disown_launch_value, dotenv_unreadable, launch_supplied
-    env_vars = load_env()
-    count = 0
-    for key in (k for k in env_vars if not is_launch_only_env_key(k)):  # launch-only: never from .env (#135200)
+    from hermes_cli.env_loader import disown_launch_value, dotenv_unreadable, launch_supplied, managed_env_claims
+    env_vars, managed_claims, count = load_env(), managed_env_claims(), 0
+    for key in (k for k in env_vars if k not in managed_claims and not is_launch_only_env_key(k)):
         disown_launch_value(key)  # .env names it, even at the launch value: deleting the line drops it
         if os.environ.get(key) != env_vars[key]:
             os.environ[key] = env_vars[key]
             count += 1
     known = set() if dotenv_unreadable(get_env_path()) else set(OPTIONAL_ENV_VARS) | _EXTRA_ENV_KEYS | loaded_plugin_env()
-    for key in known - set(env_vars):  # launch-only and launch-supplied (docker -e, #69738): not .env's to drop
+    for key in known - set(env_vars) - managed_claims:  # launch-only, launch-supplied, and managed: not .env's to drop
         if not is_launch_only_env_key(key) and not launch_supplied(key) and os.environ.pop(key, None) is not None:
             count += 1
     return count
