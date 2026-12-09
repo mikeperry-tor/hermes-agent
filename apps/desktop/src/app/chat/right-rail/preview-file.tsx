@@ -183,6 +183,7 @@ interface LocalPreviewState {
   /** The read confirmed the file is gone (not a transient failure) — renders
    *  the explicit tombstone and prunes the tab from future restores. */
   missing?: boolean
+  path?: string
   text?: string
   loading: boolean
   truncated?: boolean
@@ -865,12 +866,29 @@ function useInPlaceRenameReset(
   }, [filePath, reloadKey])
 }
 
-export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered, reloadKey, sessionId, target }: {
+function previewReadFailure(error: unknown, tabId: string | undefined, sessionId: null | string | undefined, url: string) {
+  const missing = error instanceof DesktopFileMissingError
+
+  if (missing && tabId) {
+    markPreviewTabMissing(tabId, { onlyTab: true })
+  } else if (missing && !sessionId) {
+    markPreviewTabMissing(url)
+  }
+
+  return {
+    error: error instanceof Error ? error.message : String(error),
+    loading: false,
+    missing
+  }
+}
+
+export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered, reloadKey, sessionId, tabId, target }: {
   autoReloadKey?: number
   onClose?: () => void
   onSelectRendered?: () => void
   reloadKey: number
   sessionId?: string
+  tabId?: string
   target: PreviewTarget
 }) {
   const { t } = useI18n()
@@ -989,6 +1007,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
             byteSize: result.byteSize,
             language: result.language || target.language || 'text',
             loading: false,
+            path: result.path,
             text: shouldBlock ? undefined : result.text,
             truncated: result.truncated
           })
@@ -998,8 +1017,8 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
           // Empty (clean file / not a repo / remote) just hides the option.
           if (!shouldBlock) {
             try {
-              const root = await desktopGitRoot(filePath)
-              const diff = root ? await desktopFileDiff(root, filePath) : ''
+              const root = await desktopGitRoot(result.path)
+              const diff = root ? await desktopFileDiff(root, result.path) : ''
 
               if (active && diff.trim()) {
                 setState(prev => (prev.text === result.text ? { ...prev, diff } : prev))
@@ -1011,20 +1030,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
         }
       } catch (error) {
         if (active) {
-          // Expected absence (deleted / moved / cleared /tmp): tombstone the
-          // tab so the next launch drops it instead of re-probing the dead
-          // path, and show the explicit "file no longer exists" state.
-          const missing = error instanceof DesktopFileMissingError
-
-          if (missing) {
-            markPreviewTabMissing(target.url)
-          }
-
-          setState({
-            error: error instanceof Error ? error.message : String(error),
-            loading: false,
-            missing
-          })
+          setState(previewReadFailure(error, tabId, sessionId, target.url))
         }
       }
     }
@@ -1045,6 +1051,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     reloadKey,
     selfReload,
     sessionId,
+    tabId,
     target.dataUrl,
     target.language,
     target.url
@@ -1115,9 +1122,6 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     setConflict(false)
     setEditing(true)
   }
-
-  // Latest `beginEdit` for the keydown listener, so the listener can stay
-  // subscribed across renders without recreating itself or going stale.
   const beginEditRef = useRef(beginEdit)
   beginEditRef.current = beginEdit
 
