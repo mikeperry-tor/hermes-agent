@@ -32,6 +32,7 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
+    "terminal.ssh_config": "terminal_backends/backends.py _ssh_config_from_config() (OpenSSH -F file for terminal.backend: ssh)",
 }
 
 

@@ -15,6 +15,7 @@ from hermes_cli.vercel_auth import describe_vercel_auth
 from hermes_constants import is_termux as _is_termux
 from hermes_platform.resolver.git import inspect_git
 from terminal_backends.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
+from terminal_backends.ssh import ssh_config_options
 
 
 def _safe_which(cmd: str) -> str | None:
@@ -236,7 +237,17 @@ def _check_ssh_backend(issues: list[str]) -> None:
         return _fail_and_issue("SSH host not configured", "(needed for the 'ssh' terminal backend)",
                                "run `hermes setup terminal` and enter the SSH host and user.", issues)
     ssh_user, ssh_port, ssh_key = (os.getenv(f"TERMINAL_SSH_{k}") for k in ("USER", "PORT", "KEY"))
-    cmd = ["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes"]
+    try:
+        flags = ssh_config_options(os.getenv("TERMINAL_SSH_CONFIG", ""))
+    except ValueError as exc:
+        return _fail_and_issue("Invalid SSH configuration path", "", str(exc), issues)
+    cmd = ["ssh", *(flags or ["-o", "BatchMode=yes"]), "-o", "ConnectTimeout=5"]
+    if flags:
+        # Match the terminal's integer port and default when a file is selected.
+        try:
+            ssh_port = str(int(ssh_port if ssh_port is not None else "22"))
+        except ValueError:
+            return _fail_and_issue("Invalid SSH port", "", "TERMINAL_SSH_PORT must be an integer.", issues)
     if ssh_port:
         cmd += ["-p", ssh_port]
     if ssh_key:
