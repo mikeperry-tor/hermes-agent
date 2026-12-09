@@ -523,9 +523,38 @@ def session_disabled_toolsets(
 
 
 def tool_selection_key(enabled: Optional[list[str]], disabled: Optional[list[str]]) -> tuple:
-    """The toolset selection a tools[] snapshot was built from, order-free. Recorded next to the registry
-    generation: the tools[] freeze (``agent.tool_snapshot``) holds new tools back only while neither moved."""
-    return frozenset(enabled) if enabled is not None else None, frozenset(disabled or ())
+    """The toolsets and managed ceiling a tools[] snapshot was built from, order-free."""
+    from tools.context import managed_disabled_tools
+
+    return (frozenset(enabled) if enabled is not None else None,
+            frozenset(disabled or ()), managed_disabled_tools())
+
+
+def managed_tool_selection_changed(agent: Any) -> bool:
+    from tools.context import managed_disabled_tools
+
+    selection = getattr(agent, "_tool_snapshot_selection", None)
+    return isinstance(selection, tuple) and selection[2] != managed_disabled_tools()
+
+
+def managed_tool_snapshot_key(agent: Any) -> list[str] | str:
+    """JSON representation of the managed policy that produced this tool snapshot."""
+    selection = getattr(agent, "_tool_snapshot_selection", None)
+    disabled = selection[2] if isinstance(selection, tuple) else frozenset()
+    return managed_tool_policy_key(disabled)
+
+
+def managed_tool_policy_key(disabled: Optional[frozenset[str]]) -> list[str] | str:
+    # A null model_config patch removes its key, so invalid policy needs a value.
+    return "unavailable" if disabled is None else sorted(disabled)
+
+
+def session_tool_discovery_filter(agent: Any):
+    """Use the published selection when appending schemas to an existing agent snapshot."""
+    from tools.context import discovery_tool_filter
+
+    selection = getattr(agent, "_tool_snapshot_selection", None)
+    return discovery_tool_filter(selection[2]) if isinstance(selection, tuple) else discovery_tool_filter()
 
 
 def agent_tool_drops(agent: Any) -> frozenset:
@@ -535,7 +564,7 @@ def agent_tool_drops(agent: Any) -> frozenset:
     return side_agent_tool_drops(agent) | session_platform_tool_drops(getattr(agent, "platform", None))
 
 
-def agent_tool_surface(agent: Any, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def agent_tool_surface(agent: Any, tools: list[dict[str, Any]], *, permitted=None) -> list[dict[str, Any]]:
     """*tools* as *agent* carries them: :func:`agent_tool_drops` removed and, in a one-shot session or a gateway
     session that joins its delegations in the turn (``delegation.gateway_mode``), the joined ``delegate_task``
     variant (``agent.oneshot_footprint.oneshot_tool_schemas``), and the ``device`` parameter when the agent was
@@ -546,8 +575,13 @@ def agent_tool_surface(agent: Any, tools: list[dict[str, Any]]) -> list[dict[str
     from tools.user_device.schema import apply_device_parameter
     drops = agent_tool_drops(agent)
     tools = [tool for tool in tools if (tool.get("function") or {}).get("name") not in drops] if drops else list(tools)
-    tools = apply_device_parameter(agent, tools, selected=lambda: _select_tool_names(
-        getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None), quiet_mode=True))
+    allow = permitted or session_tool_discovery_filter(agent)
+    tools = apply_device_parameter(
+        agent, tools,
+        selected=lambda: {name for name in _select_tool_names(
+            getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None), quiet_mode=True,
+        ) if allow(name)},
+    )
     return oneshot_tool_schemas(tools) if agent_is_oneshot(agent) or agent_joins_delegation(agent) else tools
 
 

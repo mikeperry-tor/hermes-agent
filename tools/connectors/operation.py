@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar, Dict, List, Optional
 
 from tools.connectors.contract import Actor, SettleReason, TargetState, allowed, resolves
+from tools.context import discovery_tool_filter
 
 logger = logging.getLogger(__name__)
 
@@ -244,10 +245,13 @@ class ConnectionOperation:
     def result(self, *, with_urls: bool = True) -> dict[str, Any]:
         with self._lock:
             result = self._result_locked(with_urls=with_urls)
+        permitted = discovery_tool_filter()
         for target in result["targets"]:
             target.pop("connection_id", None)
             target.pop("resolved", None)  # the card's flag; the model reads state
             target.pop("launch", None)  # the card's consent line; the model named the server itself
+            if "tools" in target:
+                target["tools"] = [name for name in target["tools"] if permitted(name)]
         if result.get("settled_at") is None:
             return result
         from tools.registry import registry
@@ -262,7 +266,7 @@ class ConnectionOperation:
             if not names:
                 continue
             definitions = registry.get_definitions(set(names), quiet=True)
-            listing, _form = build_catalog_listing_with_form(definitions, max_tokens=1500)
+            listing, _form = build_catalog_listing_with_form(definitions, max_tokens=1500, permitted=permitted)
             if listing:
                 target["tools_listing"] = listing
         return result
