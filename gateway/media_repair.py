@@ -144,6 +144,30 @@ def _canonical_capture_paths(turn_messages: list[dict[str, Any]]) -> dict[str, s
     return canonical
 
 
+def _browser_exec_screenshot_paths(turn_messages: list[dict[str, Any]]) -> list[str]:
+    """Absolute ``screenshot_path`` values emitted by browser_exec in this turn."""
+    call_id_names = tool_name_by_call_id(turn_messages)
+    found: list[str] = []
+    for msg in turn_messages:
+        if msg.get("role") not in {"tool", "function"}:
+            continue
+        call_id = str(msg.get("tool_call_id") or msg.get("call_id") or "")
+        if str(msg.get("name") or msg.get("tool_name") or call_id_names.get(call_id) or "") != "browser_exec":
+            continue
+        for path in _iter_computer_use_capture_paths(msg.get("content")):
+            if _ABS_PATH_PREFIX_RE.match(path):
+                found.append(path)
+    return found
+
+
+def tool_produced_media_paths(tags, messages, history_offset=0):
+    """Exact Hermes-owned paths emitted by the media tools in this turn."""
+    turn = _current_turn_messages(messages, history_offset)
+    captures = _canonical_capture_paths(turn)
+    browser_shots = _browser_exec_screenshot_paths(turn)
+    return list(dict.fromkeys([*(tag.removeprefix("MEDIA:") for tag in tags), *captures.values(), *browser_shots]))
+
+
 def _repair_explicit_computer_use_media_paths_inner(response: str, messages: list[dict[str, Any]], history_offset: int = 0) -> str:
     if "MEDIA:" not in response:
         return response

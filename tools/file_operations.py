@@ -793,10 +793,16 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
     def _ssh_file_value(self, expression: str):
         return json.loads(self._framed_ssh_file_output(SSH_PATH_STATE + f"\nprint(json.dumps({expression}))\n"))
 
+    def _force_sync_cache_paths(self, *paths: str) -> None:
+        sync_manager = getattr(self.env, "_sync_manager", None)
+        if sync_manager is not None and any(isinstance(p, str) and ".hermes/cache" in p for p in paths):
+            sync_manager.sync(force=True)
+
     def inspect_ssh_path(self, path: str, *, protect_read: bool = False) -> SSHPathState:
         """Resolve and inspect a path in the SSH filesystem before a guarded operation."""
         if not path.startswith(("/", "~")):
             raise ValueError("Cannot determine the absolute SSH path. Use an absolute executor path.")
+        self._force_sync_cache_paths(path)
         protected = ssh_read_protected_entries() if protect_read else None
         try:
             resolved, kind, info, denied, secret = self._ssh_file_value(f"inspect_path({path!r}, {protected!r})")
@@ -1851,6 +1857,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return SearchResult(error=f"Invalid file search order {order!r}.")
         if target != "files" and output_mode not in {"content", "files_only", "count"}:
             return SearchResult(error=f"Invalid content search output mode {output_mode!r}.")
+        self._force_sync_cache_paths(path, *alternatives)
         args = (path, ssh_read_protected_entries(), ssh_read_path_rules(), pattern, target, file_glob,
                 output_mode, max(0, int(context or 0)), order, offset, limit,
                 _pattern_has_regex_newline(pattern), alternatives)

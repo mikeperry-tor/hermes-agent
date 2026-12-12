@@ -247,7 +247,7 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
             with _quiet("Live transcript finalize failed", exc_info=True):
                 batch.live_writers[_idx].finalize(entry)
             if _idx < len(batch.live_paths):
-                entry["live_transcript"] = batch.live_paths[_idx]
+                entry["live_transcript"] = _visible_live_path(batch.live_paths[_idx])
     if batch.refused:
         results.extend(batch.refused)
         results.sort(key=lambda r: r["task_index"])
@@ -264,12 +264,18 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     process_notes = [line for entry in results for line in _process_accounting_lines(entry)]
     if process_notes:
         combined["process_notes"] = process_notes
-    unit_paths = [batch.live_paths[i] for (i, _, _) in batch.children if i < len(batch.live_paths)]
+    unit_paths = [_visible_live_path(batch.live_paths[i]) for (i, _, _) in batch.children if i < len(batch.live_paths)]
     if unit_paths:
         combined["live_transcripts"] = unit_paths
     if batch.group is not None:
         combined["group"] = batch.group
     return combined
+
+def _visible_live_path(path: str) -> str:
+    from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- lazy to avoid agent -> terminal_backends import cycle
+
+    return to_agent_visible_cache_path(path)
+
 
 _SYNC_FALLBACK_NOTES = {
     "no_async": (
@@ -422,7 +428,7 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
     if batch.refused:
         payload["refused"] = batch.refused
     if batch.live_paths:
-        payload["live_transcripts"] = list(batch.live_paths)
+        payload["live_transcripts"] = [_visible_live_path(p) for p in batch.live_paths]
         payload["live_transcripts_hint"] = _BACKGROUND_NOTES["live_transcripts_hint"]
     return payload
 

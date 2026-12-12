@@ -16,14 +16,16 @@ from gateway.config import Platform
 logger = logging.getLogger(__name__)
 
 
-async def expand_references(text, *, cwd, context_length, plugins=True, own_home=None):
+async def expand_references(text, *, cwd, context_length, plugins=True, own_home=None,
+                            terminal_policy=None, attachment_session_id=None):
     """``(text, refusal)``: the expanded text, or the refusal when the injection was refused. A failed
     expansion leaves the text as typed. ``own_home`` refuses other profiles' files."""
     from agent.i18n import t
     try:
         from agent.context_references import preprocess_context_references_async
-        expand = partial(preprocess_context_references_async, cwd=cwd, context_length=context_length, allowed_root=cwd,
-                         own_home=own_home)
+        expand = partial(preprocess_context_references_async, cwd=cwd, context_length=context_length,
+                         allowed_root=cwd, own_home=own_home, terminal_policy=terminal_policy,
+                         **({"attachment_session_id": attachment_session_id} if attachment_session_id else {}))
         result = await (expand(text) if plugins else expand(text, plugins=False))
     except Exception as exc:
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
@@ -33,8 +35,9 @@ async def expand_references(text, *, cwd, context_length, plugins=True, own_home
     return (result.message if result.expanded else text), None
 
 
-def _inbound_cwd(runner, source):
+def _inbound_workspace(runner, source):
     from gateway.session_policy import policy_for_source
+    import json
     try:
         from terminal_backends.terminal_scope import terminal_env
     except ImportError:
@@ -42,8 +45,8 @@ def _inbound_cwd(runner, source):
     # A local session's references resolve in ITS workspace: this runs before the turn binds
     # the policy scope, so TERMINAL_CWD is still the daemon's own.
     if (policy := policy_for_source(runner, source)) is not None:
-        return policy.cwd
-    return terminal_env("TERMINAL_CWD", os.path.expanduser("~"))
+        return policy.cwd, json.loads(policy.terminal_json)
+    return terminal_env("TERMINAL_CWD", os.path.expanduser("~")), None
 
 
 async def inbound_references(runner, source, session_key, text):
@@ -54,13 +57,15 @@ async def inbound_references(runner, source, session_key, text):
         from gateway.session_policy import policy_for_source
         from hermes_constants import get_hermes_home
         from tools.session_search_tool import _cross_profile_reads_confined
-        cwd = _inbound_cwd(runner, source)
+        cwd, terminal_policy = _inbound_workspace(runner, source)
         own_home = get_hermes_home() if _cross_profile_reads_confined(policy_for_source(runner, source)) else None
         context_length = await runner._inbound_model_context_length(source, session_key)
     except Exception as exc:
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
-    return await expand_references(text, cwd=cwd, context_length=context_length, own_home=own_home)
+    return await expand_references(text, cwd=cwd, context_length=context_length, own_home=own_home,
+                                   terminal_policy=terminal_policy,
+                                   attachment_session_id=source.chat_id if source.platform == Platform.LOCAL else None)
 
 
 async def turn_references(runner, event, source, session_key, text):
@@ -126,8 +131,13 @@ async def managed_turn_text(authority, row, policy):
     except Exception as exc:
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
+    import json
+    from collections.abc import Mapping
+    attachment_session_id = row.get('target_session_id') if isinstance(row, Mapping) else None
     return await expand_references(text, cwd=policy.cwd, context_length=context_length,
-                                   plugins=not policy.ignore_user_config, own_home=own_home)
+                                   plugins=not policy.ignore_user_config, own_home=own_home,
+                                   terminal_policy=json.loads(policy.terminal_json),
+                                   attachment_session_id=attachment_session_id)
 
 
 def _managed_own_home(authority, policy):
