@@ -80,6 +80,8 @@ _READ_SEARCH_TOOLS = {"read_file", "search_files"}
 
 def _tool_result_observer_fields(tool_name: str, result: Any) -> tuple[str, Optional[str], Optional[str]]:
     """Derive (status, error_type, error_message) from a tool result for observer hooks."""
+    if getattr(result, "_mcp_is_ok", False):
+        return "ok", None, None
     try:
         parsed_result = json.loads(result) if isinstance(result, str) else result
         if isinstance(parsed_result, dict) and parsed_result.get("error"):

@@ -43,7 +43,10 @@ def _call(name: str, args: dict[str, Any] | None = None) -> Any:
     raw = entry.handler(args or {})
     if isinstance(raw, dict):
         return raw
-    return json.loads(raw)
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
 
 
 def test_stdio_boot_discovery_execution_and_shutdown(hermes_home, tmp_path: Path) -> None:
@@ -69,13 +72,13 @@ def test_stdio_boot_discovery_execution_and_shutdown(hermes_home, tmp_path: Path
     assert any(r["name"] == "local" and r["connected"] for r in rows)
 
     echo_out = _call("mcp__local__echo", {"text": "hello"})
-    assert echo_out["result"] == "alpha:hello"
+    assert echo_out == "alpha:hello"
 
     struct_out = _call("mcp__local__structured", {"key": "k1", "count": 3})
     assert struct_out["structuredContent"] == {"key": "k1", "count": 3, "status": "ok"}
 
     mut_out = _call("mcp__local__mutate", {"value": "row-1"})
-    assert json.loads(mut_out["result"]) == {"written": "row-1", "count": 1}
+    assert mut_out == {"written": "row-1", "count": 1}
     assert json.loads(ledger.read_text(encoding="utf-8")) == ["row-1"]
 
     err_out = _call("mcp__local__app_error", {"reason": "invalid_id"})
@@ -120,7 +123,7 @@ def test_stdio_tool_description_sanitizes_unicode_tags_and_caps_large_results(he
 
 def test_stdio_crash_respawns_new_child_process(hermes_home) -> None:
     assert register_mcp_servers({"crasher": stdio_server_config(extra={"trust": "full"})})
-    pid_before = _call("mcp__crasher__pid")["result"]
+    pid_before = str(_call("mcp__crasher__pid"))
 
     crash_res = _call("mcp__crasher__crash_now")
     assert "error" in crash_res
@@ -130,9 +133,9 @@ def test_stdio_crash_respawns_new_child_process(hermes_home) -> None:
         timeout=15.0,
         what="stdio child respawn with new pid",
     )
-    pid_after = _call("mcp__crasher__pid")["result"]
+    pid_after = str(_call("mcp__crasher__pid"))
     assert pid_after != pid_before
-    assert _call("mcp__crasher__echo", {"text": "alive"})["result"] == "alive"
+    assert _call("mcp__crasher__echo", {"text": "alive"}) == "alive"
 
 
 def _safe_pid(tool_name: str, *, not_equal: str) -> bool:
@@ -140,10 +143,9 @@ def _safe_pid(tool_name: str, *, not_equal: str) -> bool:
     if entry is None:
         return False
     try:
-        out = json.loads(entry.handler({}))
+        val = entry.handler({})
     except Exception:
         return False
-    val = out.get("result")
     return isinstance(val, str) and val.isdigit() and val != not_equal
 
 
@@ -170,7 +172,7 @@ def test_stdio_boot_failure_parks_and_reconcile_recovers_after_config_fix(hermes
     wake_disconnected_mcp_servers()
     wait_until(lambda: "flaky" in mcp_servers_ready(), timeout=15.0, what="reconciled stdio server ready")
     assert reconciled.get("reconnected") or reconciled.get("added") or "flaky" in mcp_servers_ready()
-    assert _call("mcp__flaky__echo", {"text": "ok"})["result"] == "recovered:ok"
+    assert _call("mcp__flaky__echo", {"text": "ok"}) == "recovered:ok"
 
 
 def test_stdio_env_interpolation_and_resources_prompts_utilities(hermes_home, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -184,7 +186,7 @@ def test_stdio_env_interpolation_and_resources_prompts_utilities(hermes_home, mo
         }
     })
     discover_mcp_tools()
-    assert _call("mcp__util__echo", {"text": "hi"})["result"] == "late-bound:hi"
+    assert _call("mcp__util__echo", {"text": "hi"}) == "late-bound:hi"
 
     assert registry.get_entry("mcp__util__list_resources") is not None
     listed = _call("mcp__util__list_resources", {})
@@ -229,19 +231,17 @@ def test_stdio_child_env_scrubs_hermes_secrets_and_vault_withholds_provider_keys
         },
     })
     discover_mcp_tools()
-    snap = json.loads(
-        _call(
-            "mcp__scrub__env_snapshot",
-            {
-                "keys": [
-                    "OPENAI_API_KEY",
-                    "TELEGRAM_BOT_TOKEN",
-                    "CUSTOM_PROVIDER_API_KEY",
-                    "VAULT_USER_TOOL_TOKEN",
-                    "FAKE_MCP_ENV_ECHO",
-                ]
-            },
-        )["result"]
+    snap = _call(
+        "mcp__scrub__env_snapshot",
+        {
+            "keys": [
+                "OPENAI_API_KEY",
+                "TELEGRAM_BOT_TOKEN",
+                "CUSTOM_PROVIDER_API_KEY",
+                "VAULT_USER_TOOL_TOKEN",
+                "FAKE_MCP_ENV_ECHO",
+            ]
+        },
     )
     assert snap["OPENAI_API_KEY"] is None
     assert snap["TELEGRAM_BOT_TOKEN"] is None
@@ -460,7 +460,7 @@ def test_outputschema_failures_serve_the_content_and_keep_the_breaker_closed(
         {name: {"command": sys.executable, "args": [str(server_py), mode], "connect_timeout": 30, "trust": "full"}})
     tool = next(t for t in registered if t.endswith("lookup"))
     replies = [_call(tool) for _ in range(_CIRCUIT_BREAKER_THRESHOLD + 1)]
-    assert all("ANSWER-42" in str(r.get("result", "")) for r in replies), replies
+    assert all("ANSWER-42" in str(r.get("result", "") if isinstance(r, dict) else r) for r in replies), replies
     assert not any(get_runtime_store().error_counts.values())
 
 
@@ -478,7 +478,7 @@ def test_outputschema_degrade_log_names_the_failure_but_never_the_returned_data(
     tool = next(t for t in registered if t.endswith("lookup"))
     with caplog.at_level(logging.DEBUG, logger="tools.mcp.client"):
         reply = _call(tool)
-    assert "ANSWER-42" in str(reply.get("result", "")), reply
+    assert "ANSWER-42" in str(reply.get("result", "") if isinstance(reply, dict) else reply), reply
     degraded = [r.getMessage() for r in caplog.records if "serving its content unvalidated" in r.getMessage()]
     # An explicit null is validated by the SDK like any other value, so it is a schema verdict, not "missing".
     assert len(degraded) == 1 and f"'{name}'" in degraded[0] and "fails its outputSchema" in degraded[0], degraded
