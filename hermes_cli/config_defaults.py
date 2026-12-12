@@ -2946,32 +2946,19 @@ OPTIONAL_ENV_VARS = OptionalEnvVars({
     "MATTERMOST_FREE_RESPONSE_CHANNELS": _msg(
         "Comma-separated Mattermost channel IDs where bot responds without @mention",
         "Free-response channel IDs (comma-separated)", None),
-    "MATRIX_HOMESERVER": _msg("Matrix homeserver URL (e.g. https://matrix.example.org)",
-        "Matrix homeserver URL", "https://matrix.org/ecosystem/servers/"),
-    "MATRIX_ACCESS_TOKEN": _msg("Matrix access token (preferred over password login)",
-        "Matrix access token", None, password=True),
-    "MATRIX_USER_ID": _msg("Matrix user ID (e.g. @hermes:example.org)",
-        "Matrix user ID (@user:server)", None),
-    "MATRIX_ALLOWED_USERS": _msg(
-        "Comma-separated Matrix user IDs allowed to use the bot (@user:server format)",
-        "Allowed Matrix user IDs (comma-separated)", None),
-    "MATRIX_REQUIRE_MENTION": _msg(
-        "Require @mention in Matrix rooms (default: true). Set to false to respond to all "
-        "messages.", "Require @mention in rooms (true/false)", None, advanced=True),
-    "MATRIX_FREE_RESPONSE_ROOMS": _msg(
-        "Comma-separated Matrix room IDs where bot responds without @mention",
-        "Free-response room IDs (comma-separated)", None, advanced=True),
-    "MATRIX_AUTO_THREAD": _msg("Auto-create threads for messages in Matrix rooms (default: true)",
-        "Auto-create threads in rooms (true/false)", None, advanced=True),
-    "MATRIX_DM_AUTO_THREAD": _msg("Auto-create threads for DM messages in Matrix (default: false)",
-        "Auto-create threads in DMs (true/false)", None, advanced=True),
-    "MATRIX_DEVICE_ID": _msg(
-        "Stable Matrix device ID for E2EE persistence across restarts (e.g. HERMES_BOT)",
-        "Matrix device ID (stable across restarts)", None, advanced=True),
-    "MATRIX_RECOVERY_KEY": _msg(
-        "Matrix recovery key for cross-signing verification after device key rotation (from "
-        "Element: Settings → Security → Recovery Key)", "Matrix recovery key", None, password=True,
-        advanced=True),
+    "MATRIX_HOMESERVER": _msg("Matrix homeserver URL (e.g. https://matrix.example.org)", "Matrix homeserver URL", "https://matrix.org/ecosystem/servers/"),
+    "MATRIX_ACCESS_TOKEN": _msg("Dedicated Matrix access token (do not reuse an active Element session token with E2EE; leave empty for password login)", "Matrix access token", None, password=True),
+    "MATRIX_USER_ID": _msg("Matrix user ID (e.g. @hermes:example.org)", "Matrix user ID (@user:server)", None),
+    "MATRIX_ALLOWED_USERS": _msg("Comma-separated Matrix user IDs allowed to use the bot (@user:server format)", "Allowed Matrix user IDs (comma-separated)", None),
+    "MATRIX_REQUIRE_MENTION": _msg("Require @mention in Matrix rooms (default: true). Set to false to respond to all messages.", "Require @mention in rooms (true/false)", None, advanced=True),
+    "MATRIX_FREE_RESPONSE_ROOMS": _msg("Comma-separated Matrix room IDs where bot responds without @mention", "Free-response room IDs (comma-separated)", None, advanced=True),
+    "MATRIX_AUTO_THREAD": _msg("Auto-create threads for messages in Matrix rooms (default: true)", "Auto-create threads in rooms (true/false)", None, advanced=True),
+    "MATRIX_DM_AUTO_THREAD": _msg("Auto-create threads for DM messages in Matrix (default: false)", "Auto-create threads in DMs (true/false)", None, advanced=True),
+    "MATRIX_DEVICE_ID": _msg("Stable Matrix device ID for E2EE persistence across restarts (e.g. HERMES_BOT)", "Matrix device ID (stable across restarts)", None, advanced=True),
+    "MATRIX_RECOVERY_KEY": _msg("Matrix recovery key for cross-signing verification after device key rotation (from Element: Settings → Security → Recovery Key)", "Matrix recovery key", None, password=True, advanced=True),
+    "MATRIX_ALLOWED_ROOMS": _msg("Comma-separated Matrix room IDs where the bot may respond (!room:server format; DMs are exempt)", "Allowed Matrix room IDs (comma-separated)", None, advanced=True),
+    "MATRIX_SESSION_SCOPE": _msg("Matrix session scope: auto (default), room, or thread", "Matrix session scope (auto/room/thread)", None, advanced=True),
+    "MATRIX_E2EE_MODE": _msg("Matrix end-to-end encryption mode: off (default), optional, or required", "Matrix E2EE mode (off/optional/required)", None, advanced=True),
     "BLUEBUBBLES_SERVER_URL": _msg(
         "BlueBubbles server URL for iMessage integration (e.g. http://192.168.1.10:1234)",
         "BlueBubbles server URL", "https://bluebubbles.app/"),
