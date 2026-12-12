@@ -1031,6 +1031,33 @@ def get_registered_mcp_server_names() -> set:
         return set(_store.tool_server_names.values())
 
 
+def get_mcp_server_instructions(
+    tool_names: set[str] | frozenset[str], *, scope: Optional[str] = None
+) -> list[tuple[str, str]]:
+    """Return sorted ``(server_name, raw_instructions)`` pairs for connected MCP
+    servers that own at least one tool in *tool_names* and are visible in *scope*."""
+    if not tool_names:
+        return []
+    if scope is None:
+        scope = _models._mcp_registry_scope()
+    with _store.lock:
+        server_names = {
+            _store.tool_server_names[name]
+            for name in tool_names
+            if name in _store.tool_server_names
+        }
+        if not server_names:
+            return []
+        results: list[tuple[str, str]] = []
+        for server_name in sorted(server_names):
+            key = _resolve_server_key(server_name, scope, current=False)
+            server = _store.servers.get(key)
+            raw = getattr(getattr(server, "initialize_result", None), "instructions", None)
+            if isinstance(raw, str) and raw.strip():
+                results.append((server_name, raw))
+        return results
+
+
 _managers_lock = threading.Lock()
 _managers: dict[str, MCPManager] = {}
 
