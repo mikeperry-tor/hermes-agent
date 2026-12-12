@@ -888,9 +888,13 @@ def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
     payload = {"app": cap.app, "window_title": cap.window_title, "total_elements": len(cap.elements),
                "elements": [{"index": e.index, "role": e.role, "label": e.label, "bounds": list(e.bounds), "app": e.app}
                             for e in cap.elements]}
-    return _write_cache_file("element spill", "cache/computer_use", "computer_use_cache", f"elements_{uuid.uuid4().hex}.json",
-                             "elements_*.json", _MAX_SPILL_FILES,
-                             lambda p: p.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"))
+    host_path = _write_cache_file("element spill", "cache/computer_use", "computer_use_cache",
+                                  f"elements_{uuid.uuid4().hex}.json", "elements_*.json", _MAX_SPILL_FILES,
+                                  lambda p: p.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"))
+    if not host_path:
+        return None
+    from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- lazy to keep computer_use import light
+    return to_agent_visible_cache_path(host_path)
 
 # ── auxiliary.vision routing for captured screenshots ───────────────────────
 _MAX_VISION_DIM = 1456  # longest image side handed to the aux vision model: full-resolution desktop captures tokenize heavily

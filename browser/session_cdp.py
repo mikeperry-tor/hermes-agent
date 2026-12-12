@@ -104,7 +104,10 @@ def get_cdp_override_raw() -> str:
     """The *configured* CDP override, no network I/O: live ``/browser connect`` > ``BROWSER_CDP_URL`` >
     ``browser.cdp_url``. Is-it-configured gates (check_fns, local-mode checks, doctor) MUST use this:
     a 10 s discovery probe against a stale URL would stall every schema build."""
+    from bots.desktop.placement import executor_only  # health: allow PLC0415 -- keep session_cdp import lean on hot path
     from browser.session_cloud import browser_cfg
+    if executor_only():
+        return ""
     return live_cdp_override() or env_cdp_url() or browser_cfg("cdp_url", "", lambda v: str(v or "").strip())
 
 
