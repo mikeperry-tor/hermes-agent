@@ -193,6 +193,8 @@ def _build_catalog_entry(platform_id: str, plugin_entry: Any | None = None,
         required_env = tuple(override["required_env"])
     else:
         required_env = tuple(plugin_entry.required_env or ()) if plugin_entry is not None else ()
+    if platform_id == "matrix":
+        required_env = tuple(key for key in required_env if key != "MATRIX_ACCESS_TOKEN")
     plugin_label = plugin_entry.label if plugin_entry is not None else None
     plugin_hint = (plugin_entry.install_hint or "") if plugin_entry is not None else None
     env_vars = _merge_platform_env_vars(platform_id, override, plugin_entry, env_table)
