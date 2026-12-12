@@ -44,9 +44,13 @@ from tools.mcp.errors import liveness_for
 from tools.mcp.lost_reply import LOST_REPLY_MSG, reply_lost
 from tools.mcp.policy import (
     RetrySafety,
+    _McpEnvelope,
+    _McpToolError,
+    _McpUnwrappedResult,
     _RefusedRetry,
     _StdioChildExited,
     _check_circuit_breaker,
+    _mcp_tool_error,
     _never_reached_server,
     _record_call_outcome,
     _result_is_error,
@@ -282,7 +286,7 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
         logger.warning("MCP server '%s': %s failed with a session-expired/transport error after the request may "
                        "have been dispatched; NOT auto-retrying a write-capable tool (reconnect %s).",
                        server_name, op_description, "succeeded" if reconnected else "failed")
-        return tool_error(_SESSION_OUTCOME_UNCERTAIN_MSG.format(
+        return _mcp_tool_error(_SESSION_OUTCOME_UNCERTAIN_MSG.format(
             s=server_name, state="been re-established" if reconnected else "not recovered yet"),
             outcome_uncertain=True, server=server_name)
     if srv is None:
@@ -433,12 +437,12 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
         return _run_admitted(server_name, server, call, tool_timeout)
 
     def lost_reply(why: str) -> str:
-        return tool_error(LOST_REPLY_MSG.format(s=server_name, why=why), outcome_uncertain=True, server=server_name)
+        return _mcp_tool_error(LOST_REPLY_MSG.format(s=server_name, why=why), outcome_uncertain=True, server=server_name)
 
     def interrupted(exc: InterruptedError) -> str:
         if write_reply_lost(exc):
             return lost_reply("the user sent a new message while it was running")
-        return tool_error("MCP call interrupted: user sent a new message")
+        return _mcp_tool_error("MCP call interrupted: user sent a new message")
 
     try:
         result = call_once()
@@ -461,7 +465,7 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
         message = _mcp_call_failed_message(final, rejection)
         if write_reply_lost(final):
             return lost_reply(message.removeprefix("MCP call failed: "))
-        return tool_error(message)
+        return _mcp_tool_error(message)
 
 
 @asynccontextmanager
@@ -728,7 +732,7 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     used. ``structuredContent`` fills ``result`` when the blocks rendered effectively empty
     (structuredContent-only servers); ``_meta`` minus reserved keys is always surfaced."""
     if mcp_field(result, "is_error", "isError", False):
-        return tool_error(_sanitize_error(truncate_middle(
+        return _mcp_tool_error(_sanitize_error(truncate_middle(
             _error_result_text(result) or "MCP tool returned an error", _schema._MCP_HARD_RESULT_CAP_CHARS,
             _sanitize_error, label="MCP RESULT")))
     text_result, usable_parts, cached_images = _render_content_blocks(result, server_name)
@@ -742,7 +746,9 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
         elif for_model:
             text_result, structured = _collapse_sdk_wrapped_copy(result, text_result, structured, usable_parts)
     if structured is None and meta is None:
-        return json.dumps({"result": text_result}, ensure_ascii=False)
+        if for_model:
+            return _McpUnwrappedResult(text_result)
+        return _McpEnvelope(json.dumps({"result": text_result}, ensure_ascii=False))
     payload: dict[str, Any] = {"result": text_result} if text_result else {}
     if structured is not None:
         payload["structuredContent" if text_result else "result"] = structured
@@ -750,9 +756,11 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
         payload["_meta"] = meta
     payload.setdefault("result", text_result)
     try:
-        return json.dumps(payload, ensure_ascii=False)
+        return _McpEnvelope(json.dumps(payload, ensure_ascii=False))
     except (TypeError, ValueError):
-        return json.dumps({"result": text_result}, ensure_ascii=False)
+        if for_model:
+            return _McpUnwrappedResult(text_result)
+        return _McpEnvelope(json.dumps({"result": text_result}, ensure_ascii=False))
 
 
 @asynccontextmanager
@@ -866,7 +874,11 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             if not reached_server:
                 for charge in booked:
                     charge.refund()
-        return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
+        return (
+            _mcp_result_with_native_images(text, image_paths, wrapped=isinstance(text, _McpEnvelope))
+            if native_images and not isinstance(text, (_McpToolError, _RefusedRetry))
+            else text
+        )
     return _handler
 
 
