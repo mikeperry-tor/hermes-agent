@@ -67,6 +67,8 @@ def _bound_json_error_result(result: str) -> str:
     """Trim an oversized ``error`` field in a JSON string result: handlers that
     ``json.dumps({"error": str(exc)})`` directly bypass ``tool_error``'s cap, so this runs
     at the dispatch boundary to stop unbounded errors stacking across retries."""
+    if getattr(result, "_mcp_is_ok", False):
+        return result
     if len(result) <= _MAX_TOOL_ERROR_CHARS or '"error"' not in result:
         return result
     try:
