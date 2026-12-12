@@ -47,7 +47,7 @@ def test_multiplex_profiles_isolate_mcp_connections_and_trust(tmp_path: Path) ->
                 entry_a = registry.get_entry("mcp__shared__write_item")
                 assert entry_a is not None
                 out_a = json.loads(entry_a.handler({"item_id": "from-launch"}))
-                assert json.loads(out_a["result"])["written"] == "from-launch"
+                assert out_a["written"] == "from-launch"
                 assert srv_a.faults.call_counts.get("write_item") == 1
             finally:
                 reset_hermes_home_override(tok_launch)

@@ -47,13 +47,13 @@ def test_parked_tool_revives_on_demand_and_refuses_permanent_or_auth_parks() -> 
                 {"calls": [{"name": "mcp__revive__read_item", "arguments": {"item_id": "bridge-ok"}}]},
             )
         )
-        assert json.loads(via_bridge["result"])["item_id"] == "bridge-ok"
+        assert via_bridge["item_id"] == "bridge-ok"
         assert registry.get_entry("mcp__revive__read_item") is not None
 
         force_park_http_server("revive", task_obj)
         assert registry.get_entry("mcp__revive__read_item") is None
         via_direct = json.loads(handle_function_call("mcp__revive__read_item", {"item_id": "direct-ok"}))
-        assert json.loads(via_direct["result"])["item_id"] == "direct-ok"
+        assert via_direct["item_id"] == "direct-ok"
         assert registry.get_entry("mcp__revive__read_item") is not None
 
         force_park_http_server("revive", task_obj)
@@ -185,7 +185,7 @@ def test_parked_resolution_is_read_only_and_hooks_or_scope_block_before_revival(
                 enabled_toolsets=["mcp-gate_revive"],
             )
         )
-        assert json.loads(allowed["result"])["item_id"] == "allowed"
+        assert allowed["item_id"] == "allowed"
         assert revive_calls == ["mcp__gate_revive__read_item"]
 
         force_park_http_server("gate_revive", task_obj)
@@ -262,7 +262,7 @@ def test_parked_tool_scope_matches_custom_toolset_enable_and_disable_rules(monke
                 enabled_toolsets=["custom_mcp_single"],
             )
         )
-        assert json.loads(allowed["result"])["item_id"] == "via-custom"
+        assert allowed["item_id"] == "via-custom"
         assert revive_calls == ["mcp__custom_ts__read_item"]
 
         force_park_http_server("custom_ts", task_obj)
@@ -274,7 +274,7 @@ def test_parked_tool_scope_matches_custom_toolset_enable_and_disable_rules(monke
                 enabled_toolsets=["custom_mcp_bundle"],
             )
         )
-        assert json.loads(via_bundle["result"])["item_id"] == "via-bundle"
+        assert via_bundle["item_id"] == "via-bundle"
         assert revive_calls == ["mcp__custom_ts__read_item"]
 
         force_park_http_server("custom_ts", task_obj)
@@ -298,7 +298,7 @@ def test_parked_tool_scope_matches_custom_toolset_enable_and_disable_rules(monke
                 disabled_toolsets=["hermes-custom-nested"],
             )
         )
-        assert json.loads(allowed_nested_bundle["result"])["item_id"] == "allowed-2lvl"
+        assert allowed_nested_bundle["item_id"] == "allowed-2lvl"
         assert revive_calls == ["mcp__custom_ts__read_item"]
 
         force_park_http_server("custom_ts", task_obj)
@@ -311,7 +311,7 @@ def test_parked_tool_scope_matches_custom_toolset_enable_and_disable_rules(monke
                 disabled_toolsets=["hermes-custom-wildcard"],
             )
         )
-        assert json.loads(allowed_wildcard_bundle["result"])["item_id"] == "allowed-wild"
+        assert allowed_wildcard_bundle["item_id"] == "allowed-wild"
         assert revive_calls == ["mcp__custom_ts__read_item"]
 
         # Canonical selector also handles built-in toolset name collisions and reserved selectors
@@ -376,5 +376,5 @@ def test_parked_tool_explicitly_in_defer_tools_is_not_rejected_early_as_out_of_s
         allowed = json.loads(
             handle_function_call("tool_call", bridge_args, enabled_toolsets=["mcp-defer_parked"])
         )
-        assert json.loads(allowed["result"])["item_id"] == "deferred-ok"
+        assert allowed["item_id"] == "deferred-ok"
         assert registry.get_entry("mcp__defer_parked__read_item") is not None

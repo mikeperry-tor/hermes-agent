@@ -222,7 +222,7 @@ def test_oauth_pkce_full_handshake_and_live_refresh_on_expiry(hermes_home) -> No
         entry = registry.get_entry("mcp__oauth_srv__read_item")
         assert entry is not None
         out = json.loads(entry.handler({"item_id": "authed"}))
-        assert json.loads(out["result"])["item_id"] == "authed"
+        assert out["item_id"] == "authed"
         assert f"Bearer {oauth_srv.config.access_token}" in mcp_srv.faults.auth_headers_seen
 
         shutdown_mcp_servers()
@@ -237,7 +237,7 @@ def test_oauth_pkce_full_handshake_and_live_refresh_on_expiry(hermes_home) -> No
         entry2 = registry.get_entry("mcp__oauth_srv__read_item")
         assert entry2 is not None
         refreshed_out = json.loads(entry2.handler({"item_id": "after-refresh"}))
-        assert json.loads(refreshed_out["result"])["item_id"] == "after-refresh"
+        assert refreshed_out["item_id"] == "after-refresh"
         token_posts = [r for r in oauth_srv.config.requests if r["path"] == "/token"]
         assert any(r["body"].get("grant_type") == "refresh_token" for r in token_posts)
         updated = asyncio.run(HermesTokenStorage("oauth_srv", hermes_home=hermes_home.path).get_tokens())
@@ -375,7 +375,7 @@ def test_oauth_concurrent_401_refresh_storm_and_rejected_refresh(hermes_home) ->
         })
         entry = registry.get_entry("mcp__storm_srv__read_item")
         assert entry is not None
-        assert json.loads(json.loads(entry.handler({"item_id": "pre"}))["result"])["item_id"] == "pre"
+        assert json.loads(entry.handler({"item_id": "pre"}))["item_id"] == "pre"
 
         from tools.mcp.auth.coordinator import get_manager
 
@@ -398,12 +398,12 @@ def test_oauth_concurrent_401_refresh_storm_and_rejected_refresh(hermes_home) ->
 
             provider.context.token_expiry_time = 1.0
             refresher = json.loads(entry.handler({"item_id": "refresher"}))
-            assert "result" in refresher, refresher
+            assert refresher.get("item_id") == "refresher", refresher
             assert oauth_srv.config._refresh_count == 1
 
             release_stale_401.set()
             results = [f.result(timeout=20.0) for f in stale_futs]
-        assert all("result" in r for r in results), results
+        assert all("item_id" in r for r in results), results
         assert mcp_srv.faults.stale_401_rejected == 3
         assert oauth_srv.config._refresh_count == 1
         assert sum(1 for req in oauth_srv.config.requests if req["path"] == "/.well-known/oauth-authorization-server") == as_meta_before
