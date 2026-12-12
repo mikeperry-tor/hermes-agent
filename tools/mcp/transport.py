@@ -132,6 +132,7 @@ def _build_mcp_http_client(
     configured_header_names: Optional[set] = None,
     rejection_sink: Optional[dict] = None,
     server_name: str = "",
+    follow_redirects: bool = True,
 ):
     """Build a caller-owned httpx/httpx2 AsyncClient with body-cap, unified SSLContext mTLS,
     proxy mounts, redirect-header boundary, and optional rejection recorder."""
@@ -145,7 +146,7 @@ def _build_mcp_http_client(
         configured_header_names=configured_header_names or set(),
     )
     kwargs: dict = {
-        "follow_redirects": True,
+        "follow_redirects": follow_redirects,
         "timeout": timeout,
         "transport": _make_mcp_body_cap_transport(httpx_mod, inner_transport),
         **_present(mounts=mounts, headers=headers or None, auth=oauth_auth),
@@ -299,6 +300,8 @@ async def _preflight_content_type_url(
             strict_redirect_headers=strict_redirect_headers,
             configured_header_names={key.lower() for key in probe_headers},
             server_name=server_name,
+            # The SDK decides which redirects its session can follow.
+            follow_redirects=False,
         ) as client:
             resp = await client.head(url, headers=probe_headers)
             if resp.status_code in (405, 501):
@@ -313,6 +316,8 @@ async def _preflight_content_type_url(
                         "Accept": "application/json, text/event-stream",
                     },
                 )
+                if post_resp.has_redirect_location:
+                    return  # Inconclusive: let the SDK try its initialize request.
                 if _is_2xx(post_resp) and _content_type_base(post_resp) in _MCP_CONTENT_TYPES:
                     resp = post_resp
     except _httpx.HTTPError:
