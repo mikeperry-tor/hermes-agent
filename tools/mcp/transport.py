@@ -320,6 +320,8 @@ async def _preflight_content_type_url(
                         "Accept": "application/json, text/event-stream",
                     },
                 )
+                if post_resp.has_redirect_location:
+                    return  # Inconclusive: let the SDK try its initialize request.
                 if _is_2xx(post_resp) and _content_type_base(post_resp) in _MCP_CONTENT_TYPES:
                     resp = post_resp
     except _httpx.HTTPError:
