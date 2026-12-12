@@ -41,9 +41,12 @@ from tools.mcp.errors import (
 from tools.mcp.errors import liveness_for
 from tools.mcp.policy import (
     RetrySafety,
+    _McpEnvelope,
+    _McpToolError,
     _RefusedRetry,
     _StdioChildExited,
     _check_circuit_breaker,
+    _mcp_tool_error,
     _never_reached_server,
     _record_call_outcome,
     _result_is_error,
@@ -263,7 +266,7 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
         logger.warning("MCP server '%s': %s failed with a session-expired/transport error after the request may "
                        "have been dispatched; NOT auto-retrying a write-capable tool (reconnect %s).",
                        server_name, op_description, "succeeded" if reconnected else "failed")
-        return tool_error(_SESSION_OUTCOME_UNCERTAIN_MSG.format(
+        return _mcp_tool_error(_SESSION_OUTCOME_UNCERTAIN_MSG.format(
             s=server_name, state="been re-established" if reconnected else "not recovered yet"),
             outcome_uncertain=True, server=server_name)
     if srv is None:
@@ -408,14 +411,14 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
         result = call_once()
         return _record_call_outcome(server_name, result) if record_outcome else result
     except InterruptedError:
-        return tool_error("MCP call interrupted: user sent a new message")
+        return _mcp_tool_error("MCP call interrupted: user sent a new message")
     except Exception as exc:
         for recover in recoverers:
             recovered = recover(server_name, exc, call_once, op)
             if recovered is not None:
                 return recovered
         on_final_failure(exc)
-        return tool_error(_mcp_call_failed_message(exc))
+        return _mcp_tool_error(_mcp_call_failed_message(exc))
 
 
 @asynccontextmanager
@@ -675,7 +678,7 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     used. ``structuredContent`` fills ``result`` when the blocks rendered effectively empty
     (structuredContent-only servers); ``_meta`` minus reserved keys is always surfaced."""
     if mcp_field(result, "is_error", "isError", False):
-        return tool_error(_sanitize_error(_truncate_mcp_text_result(_error_result_text(result) or "MCP tool returned an error")))
+        return _mcp_tool_error(_sanitize_error(_truncate_mcp_text_result(_error_result_text(result) or "MCP tool returned an error")))
     text_result, usable_parts, cached_images = _render_content_blocks(result, server_name)
     if image_paths is not None:
         image_paths.extend(cached_images)
@@ -687,7 +690,9 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
         elif for_model:
             text_result, structured = _collapse_sdk_wrapped_copy(result, text_result, structured, usable_parts)
     if structured is None and meta is None:
-        return json.dumps({"result": text_result}, ensure_ascii=False)
+        if for_model:
+            return text_result
+        return _McpEnvelope(json.dumps({"result": text_result}, ensure_ascii=False))
     payload: dict[str, Any] = {"result": text_result} if text_result else {}
     if structured is not None:
         payload["structuredContent" if text_result else "result"] = structured
@@ -695,9 +700,11 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
         payload["_meta"] = meta
     payload.setdefault("result", text_result)
     try:
-        return json.dumps(payload, ensure_ascii=False)
+        return _McpEnvelope(json.dumps(payload, ensure_ascii=False))
     except (TypeError, ValueError):
-        return json.dumps({"result": text_result}, ensure_ascii=False)
+        if for_model:
+            return text_result
+        return _McpEnvelope(json.dumps({"result": text_result}, ensure_ascii=False))
 
 
 @asynccontextmanager
@@ -800,7 +807,11 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             if not reached_server:
                 for charge in booked:
                     charge.refund()
-        return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
+        return (
+            _mcp_result_with_native_images(text, image_paths, wrapped=isinstance(text, _McpEnvelope))
+            if native_images and not isinstance(text, (_McpToolError, _RefusedRetry))
+            else text
+        )
     return _handler
 
 

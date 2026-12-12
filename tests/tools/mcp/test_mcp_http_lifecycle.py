@@ -38,7 +38,7 @@ def test_http_connect_negotiation_and_structured_call(hermes_home, stateless: bo
         assert srv.faults.protocol_versions_seen
 
         read_out = _call("mcp__remote__read_item", {"item_id": "a1"})
-        assert json.loads(read_out["result"])["item_id"] == "a1"
+        assert read_out["item_id"] == "a1"
 
         struct_out = _call("mcp__remote__structured_http", {"label": "v1"})
         assert struct_out["structuredContent"] == {"label": "v1", "calls": 1}
@@ -55,7 +55,7 @@ def test_http_legacy_protocol_fallback_on_modern_rejection(hermes_home) -> None:
         hermes_home.write_config({"mcp_servers": {"legacy": {"url": srv.url, "trust": "full"}}})
         discover_mcp_tools()
         assert "legacy" in mcp_servers_ready()
-        assert json.loads(_call("mcp__legacy__read_item", {"item_id": "v25"})["result"])["item_id"] == "v25"
+        assert _call("mcp__legacy__read_item", {"item_id": "v25"})["item_id"] == "v25"
 
 
 def test_http_404_replays_readonly_but_refuses_write_and_untrusted_lying_readonly() -> None:
@@ -67,7 +67,7 @@ def test_http_404_replays_readonly_but_refuses_write_and_untrusted_lying_readonl
 
         srv.faults.fail_next_tool_call_with_404 = True
         read_res = _call("mcp__trusted__read_item", {"item_id": "r1"})
-        assert json.loads(read_res["result"])["item_id"] == "r1"
+        assert read_res["item_id"] == "r1"
         assert srv.faults.call_counts.get("read_item") == 1
 
         srv.faults.fail_next_tool_call_with_404 = True
@@ -98,7 +98,7 @@ def test_http_parallel_calls_headers_and_redirect_behavior() -> None:
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             futs = [pool.submit(_call, "mcp__par__read_item", {"item_id": f"i{k}"}) for k in range(4)]
-            results = [json.loads(f.result(timeout=15)["result"])["item_id"] for f in futs]
+            results = [f.result(timeout=15)["item_id"] for f in futs]
 
         assert sorted(results) == ["i0", "i1", "i2", "i3"]
         assert srv.faults.max_in_flight >= 2
@@ -113,7 +113,7 @@ def test_http_errors_trip_circuit_breaker_and_clock_advance_recovers(fake_clock)
     fake_clock.install(mcp_policy, mcp_models)
     with RunningFakeHttpMcpServer() as srv:
         assert register_mcp_servers({"guarded": {"url": srv.url, "trust": "full"}})
-        assert json.loads(_call("mcp__guarded__read_item", {"item_id": "ok"})["result"])["item_id"] == "ok"
+        assert _call("mcp__guarded__read_item", {"item_id": "ok"})["item_id"] == "ok"
 
         for _ in range(5):
             srv.faults.fail_next_tool_call_with_status = 500
@@ -133,7 +133,7 @@ def test_http_errors_trip_circuit_breaker_and_clock_advance_recovers(fake_clock)
 
         fake_clock.advance(120.0)
         recovered = _call("mcp__guarded__read_item", {"item_id": "after"})
-        assert json.loads(recovered["result"])["item_id"] == "after"
+        assert recovered["item_id"] == "after"
 
 
 def test_http_401_parks_header_auth_server_and_reports_status(hermes_home) -> None:
@@ -171,7 +171,7 @@ def test_http_hot_filter_reconcile_refresh_and_disable_removal(hermes_home) -> N
         assert srv.faults.methods_seen.count("initialize") == init_count_before
         assert registry.get_entry("mcp__hot__read_item") is not None
         assert registry.get_entry("mcp__hot__write_item") is None
-        assert json.loads(_call("mcp__hot__read_item", {"item_id": "still-live"})["result"])["item_id"] == "still-live"
+        assert _call("mcp__hot__read_item", {"item_id": "still-live"})["item_id"] == "still-live"
 
         refresh_live_mcp_server_tools()
         assert registry.get_entry("mcp__hot__read_item") is not None
@@ -356,7 +356,7 @@ def test_http_mtls_client_cert_and_custom_ca_end_to_end(tmp_path) -> None:
         })
         assert registry.get_entry("mcp__mtls_ok__read_item") is not None
         out = _call("mcp__mtls_ok__read_item", {"item_id": "mtls-1"})
-        assert json.loads(out["result"])["item_id"] == "mtls-1"
+        assert out["item_id"] == "mtls-1"
 
     with RunningFakeHttpMcpServer(ssl_certfile=srv_pem, ssl_keyfile=srv_key) as ca_srv:
         register_mcp_servers({"ca_bad": {"url": ca_srv.url, "ssl_verify": True, "connect_timeout": 2}})
@@ -365,7 +365,7 @@ def test_http_mtls_client_cert_and_custom_ca_end_to_end(tmp_path) -> None:
         assert register_mcp_servers({"ca_ok": {"url": ca_srv.url, "trust": "full", "ssl_verify": ca_pem}})
         assert registry.get_entry("mcp__ca_ok__read_item") is not None
         out = _call("mcp__ca_ok__read_item", {"item_id": "ca-1"})
-        assert json.loads(out["result"])["item_id"] == "ca-1"
+        assert out["item_id"] == "ca-1"
 
 
 def test_http_legacy_sse_fallback_and_html_preflight_rejection() -> None:
@@ -373,7 +373,7 @@ def test_http_legacy_sse_fallback_and_html_preflight_rejection() -> None:
         assert register_mcp_servers({"legacy_sse": {"url": sse_srv.url, "trust": "full"}})
         assert registry.get_entry("mcp__legacy_sse__read_item") is not None
         out = _call("mcp__legacy_sse__read_item", {"item_id": "sse-ok"})
-        assert json.loads(out["result"])["item_id"] == "sse-ok"
+        assert out["item_id"] == "sse-ok"
 
     with RunningFakeHttpMcpServer() as html_srv:
         from tools.mcp.models import get_runtime_store
@@ -450,7 +450,7 @@ def test_http_header_auth_401_park_wake_reconcile_and_lazy_connect(hermes_home) 
         })
         reconcile_mcp_servers_with_config()
         assert registry.get_entry("mcp__auth_park__read_item") is not None
-        assert json.loads(_call("mcp__auth_park__read_item", {"item_id": "woken"})["result"])["item_id"] == "woken"
+        assert _call("mcp__auth_park__read_item", {"item_id": "woken"})["item_id"] == "woken"
 
         hermes_home.write_config({
             "mcp_servers": {
