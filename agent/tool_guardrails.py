@@ -20,7 +20,7 @@ from typing import Any, Mapping
 
 from utils import safe_json_loads
 from tools.results import (
-    GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
+    GUARDRAIL_REFUSAL_KEY, MCP_TOOL_PREFIX, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
     tool_may_have_side_effect)
 from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
 from session_rules.turns import _is_multimodal_tool_result
@@ -239,6 +239,16 @@ def classify_tool_failure(tool_name: str, result: str | None) -> tuple[bool, str
     # on -- but nothing failed; counting it lets the cheap refusal feed the streak that
     # fires the next, harder one. Mirrored in ``agent.display._detect_tool_failure``.
     if is_guardrail_refusal(result):
+        return False, ""
+
+    # Mirror agent.display._detect_tool_failure: MCP tools report failures via explicit
+    # tool_error({"error": ...}) or executor exception strings, never prose or shape heuristics.
+    if tool_name.startswith(MCP_TOOL_PREFIX):
+        if isinstance(result, str) and result.startswith("Error executing tool '"):
+            return True, " [error]"
+        data = safe_json_loads(result)
+        if isinstance(data, dict) and data.get("error"):
+            return True, " [error]"
         return False, ""
 
     if tool_name == "terminal":

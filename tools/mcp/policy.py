@@ -44,6 +44,18 @@ class _RefusedRetry(str):
     pass
 
 
+class _McpToolError(str):
+    """An explicit MCP tool or handler error payload, tracked out-of-band from server text."""
+
+
+class _McpEnvelope(str):
+    """A Hermes-constructed JSON envelope carrying ``result`` plus sibling fields."""
+
+
+def _mcp_tool_error(message: str, **extra) -> _McpToolError:
+    return _McpToolError(tool_error(message, **extra))
+
+
 class _StdioChildExited(RuntimeError):
     def __init__(self, message: str, *, in_flight: bool):
         super().__init__(message)
@@ -282,10 +294,8 @@ def _check_circuit_breaker(server_name: str) -> Optional[str]:
 
 
 def _result_is_error(result) -> bool:
-    try:
-        return "error" in json.loads(result)
-    except (json.JSONDecodeError, TypeError):
-        return False
+    """True only for an explicit MCP error payload (never by parsing server text)."""
+    return isinstance(result, _McpToolError)
 
 
 def _record_call_outcome(server_name: str, result) -> Any:
@@ -300,7 +310,7 @@ def _record_call_outcome(server_name: str, result) -> Any:
 
 def _strike(server_name: str, message: str, **extra) -> str:
     _models._bump_server_error(server_name)
-    return tool_error(message, **extra)
+    return _mcp_tool_error(message, **extra)
 
 
 DEFAULT_UNIT = "credits"
