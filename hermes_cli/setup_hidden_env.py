@@ -22,9 +22,15 @@ SETUP_HIDDEN_ENV_SUFFIXES = (
     "_FREE_RESPONSE_ROOMS", "_ALLOWED_CHANNELS", "_PROXY",
 )
 
+_VISIBLE_SETUP_ENV_KEYS = frozenset({
+    "MATRIX_REQUIRE_MENTION",
+    "MATRIX_FREE_RESPONSE_ROOMS",
+    "MATRIX_AUTO_THREAD",
+})
+
 
 def is_setup_hidden_env(name: str) -> bool:
     """True when a var is self-configuring and shouldn't appear in setup forms. Callers must still
     keep any var a platform lists as *required* — hiding a required credential would make that
     platform unconfigurable from the UI."""
-    return name.endswith(SETUP_HIDDEN_ENV_SUFFIXES)
+    return name not in _VISIBLE_SETUP_ENV_KEYS and name.endswith(SETUP_HIDDEN_ENV_SUFFIXES)
