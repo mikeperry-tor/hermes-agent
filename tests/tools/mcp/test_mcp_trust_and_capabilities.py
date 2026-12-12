@@ -32,11 +32,16 @@ def _clean_mcp():
         yield
 
 
-def _call(name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+def _call(name: str, args: dict[str, Any] | None = None) -> Any:
     entry = registry.get_entry(name)
     assert entry is not None, f"missing tool {name}"
     raw = entry.handler(args or {})
-    return raw if isinstance(raw, dict) else json.loads(raw)
+    if isinstance(raw, dict):
+        return raw
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
 
 
 def test_trust_gating_blocks_untrusted_write_in_non_interactive_and_allows_trusted(hermes_home) -> None:
@@ -54,7 +59,7 @@ def test_trust_gating_blocks_untrusted_write_in_non_interactive_and_allows_trust
         assert srv.faults.call_counts.get("write_item", 0) == 0
 
         allowed = _call("mcp__trusted_srv__write_item", {"item_id": "yep"})
-        assert json.loads(allowed["result"])["written"] == "yep"
+        assert allowed["written"] == "yep"
         assert srv.faults.call_counts.get("write_item") == 1
 
 
@@ -79,12 +84,12 @@ def test_untrusted_read_only_refusal_omits_write_capable_and_keeps_no_replay(her
 
             approve_session("mcp-readonly-trust-test", _trust_approval_key("untrusted_srv", "read_item"))
             approved = _call("mcp__untrusted_srv__read_item", {"item_id": "ok"})
-            assert json.loads(approved["result"])["item_id"] == "ok"
+            assert approved["item_id"] == "ok"
             assert srv.faults.call_counts.get("read_item") == 1
             assert classify_retry_safety("untrusted_srv", "read_item") == RetrySafety.UNSAFE_NO_REPLAY
 
             trusted = _call("mcp__trusted_srv__read_item", {"item_id": "full"})
-            assert json.loads(trusted["result"])["item_id"] == "full"
+            assert trusted["item_id"] == "full"
             assert srv.faults.call_counts.get("read_item") == 2
             assert classify_retry_safety("trusted_srv", "read_item") == RetrySafety.SAFE_READ_ONLY
         finally:
@@ -149,7 +154,7 @@ def test_lazy_schema_cache_cold_registers_and_connects_on_first_call(hermes_home
     assert not boot_marker.exists()
 
     out = _call("mcp__lazy_srv__echo", {"text": "woke-up"})
-    assert out["result"] == "woke-up"
+    assert out == "woke-up"
     assert boot_marker.exists()
     assert "lazy_srv" in mcp_servers_ready()
 
@@ -176,7 +181,7 @@ def test_cost_policy_enforces_spend_limit_on_real_tool_calls(hermes_home) -> Non
     assert any(isinstance(p, CostPolicy) for p in store.cost_policies.values())
 
     first = _call("mcp__metered__echo", {"text": "one"})
-    assert first["result"] == "one"
+    assert first == "one"
 
     second = _call("mcp__metered__echo", {"text": "two"})
     assert "error" in second or "spend" in json.dumps(second).lower() or "budget" in json.dumps(second).lower()
