@@ -193,7 +193,7 @@ const DELIBERATE: Record<string, { count: number; why: string }> = {
   'app/command-center/index.tsx': { count: 2, why: 'the token chart’s output series' },
   'app/right-sidebar/review/file-tree.tsx': { count: 1, why: 'git “modified” glyph beside the diff palette' },
   'components/assistant-ui/thread/message-reactions.tsx': { count: 7, why: 'emoji picker cell tints' },
-  'components/assistant-ui/tool/fallback.tsx': { count: 4, why: 'diff +/− line counts' },
+  'components/assistant-ui/tool/fallback.tsx': { count: 10, why: 'diff +/− line counts and Technical-mode JSON syntax tokens' },
   'components/provider-status-chip.tsx': { count: 4, why: 'warning on the theme-inverted tooltip bubble' },
   'components/ui/badge.tsx': { count: 6, why: 'owned by HADESK-181' },
   'lib/ansi.ts': { count: 12, why: 'ANSI terminal colours' },
