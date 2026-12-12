@@ -166,6 +166,11 @@ def _platform_enablement(
     if scoped:
         # ``source_keys``: names the profile's enabled secret sources resolved (1Password, Bitwarden, a plugin).
         configured = bool(required) and all(env_on_disk.get(key) or key in source_keys for key in required)
+        if configured and platform_id == "matrix":
+            configured = any(
+                env_on_disk.get(key) or key in source_keys
+                for key in ("MATRIX_ACCESS_TOKEN", "MATRIX_PASSWORD")
+            )
         try:
             config = load_config()
             plat_cfg = (config.get("platforms") or {}).get(platform_id)

@@ -45,7 +45,8 @@ const PLATFORM_INTRO: Record<string, string> = {
     'Create a Slack app, enable Socket Mode, install it to your workspace, then copy the bot token and app-level token.',
   mattermost:
     'On your Mattermost server, create a bot account or personal access token, then paste the server URL and token here.',
-  matrix: 'Sign in to your homeserver with the bot account, then copy the access token, user ID, and homeserver URL.',
+  matrix:
+    'Use a dedicated bot account on your homeserver. For E2EE, sign in with user ID and password (or a dedicated access token minted only for Hermes) -- do not reuse an active Element session token.',
   signal:
     'Run a signal-cli REST bridge somewhere reachable, then point Hermes at the URL and the registered phone number.',
   whatsapp:
