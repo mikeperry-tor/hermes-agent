@@ -43,6 +43,9 @@ _CACHE_LOCK = threading.Lock()
 # path_key -> (*file_cache_version, parsed)
 _CONFIG_CACHE: dict[str, tuple] = {}
 _ENV_CACHE: dict[str, tuple] = {}
+# Last dotenv applied by the process. Keep source templates for routed scopes
+# so they never receive values expanded against another profile's environment.
+_APPLIED_ENV: tuple[Path, list[tuple[str, str | None]], dict[str, str]] | None = None
 
 
 def _under_pytest() -> bool:
@@ -51,13 +54,15 @@ def _under_pytest() -> bool:
     return "PYTEST_CURRENT_TEST" in os.environ
 
 
-def get_managed_dir() -> Optional[Path]:
+def get_managed_dir(*, strict: bool = False) -> Optional[Path]:
     """Resolve the managed-scope directory, or None when no scope is present.
 
     Priority: ``$HERMES_MANAGED_DIR`` (IT-only bootstrap override; never persisted to any .env;
     honored only when non-empty AND the directory exists), then ``/etc/hermes`` when it exists
     (``default_managed_dir``: none on Windows). A missing directory resolves to None — the common
-    case, so it must be cheap + side-effect-free.
+    case, so it must be cheap + side-effect-free. In strict mode return the selected path directly
+    so stat on the file distinguishes absence from an inaccessible directory. Normal callers keep
+    the optional existing-directory check.
     """
     override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
     if override:
@@ -66,7 +71,12 @@ def get_managed_dir() -> Optional[Path]:
         return None
     else:
         p = _DEFAULT_MANAGED_DIR
-    return p if p.is_dir() else None
+    if strict:
+        return p
+    try:
+        return p if p.is_dir() else None
+    except OSError:
+        return None
 
 
 def _raise_if_managed_dir_unreadable() -> None:
@@ -140,6 +150,13 @@ def _load_managed_file(name: str, cache: dict[str, tuple], parse, *, strict: boo
     return {}
 
 
+def _parse_managed_config(path: Path) -> dict:
+    parsed = fast_safe_load(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(parsed, dict):
+        raise ValueError("managed config.yaml must contain a mapping")
+    return parsed
+
+
 def load_managed_config(*, strict: bool = False) -> dict:
     """Parsed managed config.yaml, or {} when absent/malformed (fail-open). Always {} under a config
     backend that takes config and locks from elsewhere (remote mode, D18; boot warns about the file).
@@ -148,22 +165,63 @@ def load_managed_config(*, strict: bool = False) -> dict:
 
     if not get_config_backend().honors_managed_config():
         return {}
-    return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)
+    return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config,
+                              strict=strict)
 
 
-def _parse_managed_config(path: Path):
-    doc = fast_safe_load(path.read_text(encoding="utf-8-sig"))
-    return {} if doc is None else doc  # an empty file is an empty layer; `[]` or `false` is malformed
+def remember_applied_managed_env(path: Path, raw: list[tuple[str, str | None]], values: dict[str, str]) -> None:
+    global _APPLIED_ENV
+    with _CACHE_LOCK:
+        _APPLIED_ENV = (path, raw, values)
+
+
+def applied_managed_env(path: Path | None) -> tuple[list[tuple[str, str | None]], dict[str, str]]:
+    """Return the ordered source and the subset that was published at that path."""
+    with _CACHE_LOCK:
+        saved = _APPLIED_ENV
+        if saved is not None and saved[0] == path:
+            return saved[1].copy(), saved[2].copy()
+        return [], {}
+
+
+def retain_managed_env_claims(path: Path | None, names: frozenset[str]) -> None:
+    """Forget values whose assignments the administrator removed."""
+    global _APPLIED_ENV
+    with _CACHE_LOCK:
+        saved = _APPLIED_ENV
+        if saved is not None and saved[0] == path:
+            path, raw, values = saved
+            active = {name: values[name] for name in names & values.keys()}
+            _APPLIED_ENV = (path, raw, active) if active else None
 
 
 def load_managed_env() -> dict[str, str]:
-    """Parsed managed .env (KEY=VALUE), or {} when absent (fail-open)."""
-    return _load_managed_file(".env", _ENV_CACHE, _parse_managed_env)
+    """Parsed managed .env, retaining templates for applied names on a read error."""
+    try:
+        directory = get_managed_dir(strict=True)
+    except TypeError:
+        directory = get_managed_dir()
+    if directory is None:
+        return {}
+    path = directory / ".env"
+    try:
+        parsed = _cached_read(path, _ENV_CACHE, _parse_managed_env, strict=True) or {}
+    except FileNotFoundError:
+        parsed = {}
+    except OSError:
+        raw, applied = applied_managed_env(path)
+        return {name: value for name, value in dict(raw).items() if value is not None and name in applied}
+    except UnicodeError as exc:
+        logger.warning("Could not parse managed dotenv %s: %s", path, exc)
+        return {}
+    retain_managed_env_claims(path, frozenset(parsed))
+    return parsed
 
 
 def _parse_managed_env(path: Path) -> dict[str, str]:
-    path.read_text(encoding="utf-8-sig")  # load_env_file swallows decode errors; an admin file must fail LOUD
-    return load_env_file(path)
+    from hermes_cli.profile_env import _parse_env_text
+
+    return _parse_env_text(path.read_text(encoding="utf-8-sig"))
 
 
 def promote_bare_models(config: dict, managed: dict) -> tuple[dict, dict]:
@@ -178,18 +236,21 @@ def promote_bare_models(config: dict, managed: dict) -> tuple[dict, dict]:
     return config, managed
 
 
-def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
+def apply_managed_overlay(
+    config: dict, *, strict: bool = False, managed_snapshot: Optional[dict] = None,
+) -> dict:
     """Overlay administrator-pinned config values on top of an already-built dict.
 
     ``${VAR}`` refs in the managed config expand against the PROCESS env only, so a user cannot
     shadow a managed literal via a ref they control; a bare root ``model: x/y`` string is promoted
     to ``model.default`` so it can't clobber the dict shape callers expect; managed values
     deep-merge ON TOP per leaf while sibling keys stay user-controlled. Returns ``config`` unchanged
-    when no scope is present; an error also returns it unchanged, or raises under *strict*.
-    Otherwise returns a merged copy.
+    when no scope is present; an error also returns it unchanged, or raises under *strict*. An
+    explicit validated snapshot is applied without rereading the file, and expansion/merge errors
+    then propagate. Otherwise returns a merged copy.
     """
     try:
-        managed = load_managed_config(strict=strict)
+        managed = load_managed_config(strict=strict) if managed_snapshot is None else managed_snapshot
         if not managed:
             return config
         # Imported lazily to avoid an import cycle (config imports managed_scope).
@@ -197,7 +258,7 @@ def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
         managed_expanded = _normalize_root_model_keys(_expand_env_vars(managed))
         return _deep_merge(*promote_bare_models(config, managed_expanded))
     except Exception:
-        if strict:
+        if strict or managed_snapshot is not None:
             raise
         logger.warning("managed scope: failed to apply config overlay", exc_info=True)
         return config
