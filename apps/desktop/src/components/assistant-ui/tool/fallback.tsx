@@ -79,6 +79,7 @@ import {
   isFileEditTool,
   isPreviewableTarget,
   looksRedundant,
+  MAX_TOOL_RENDER_CHARS,
   type SearchResultRow,
   selectMessageRunning,
   toolCopyPayload,
@@ -156,6 +157,10 @@ function ToolPayloadDisclosure({
   result: unknown
 }) {
   const [open, setOpen] = useState(false)
+  const tokens = useMemo(
+    () => (open ? technicalTraceTokens(args, result, maxChars) : []),
+    [args, maxChars, open, result]
+  )
 
   return (
     // `py-0.5` tops up the parent's `p-1.5` to an even block on both edges.
@@ -174,7 +179,17 @@ function ToolPayloadDisclosure({
       </button>
       {open && (
         <pre className={cn(TOOL_PAYLOAD_PRE_CLASS, 'mt-1 whitespace-pre-wrap wrap-anywhere')}>
-          {technicalTrace(args, result, maxChars)}
+          {tokens.map((token, index) => {
+            const className = TECHNICAL_TOKEN_CLASS[token.kind]
+
+            return className ? (
+              <span className={className} key={index}>
+                {token.text}
+              </span>
+            ) : (
+              <Fragment key={index}>{token.text}</Fragment>
+            )
+          })}
         </pre>
       )}
     </div>
@@ -189,39 +204,220 @@ interface ToolStatusCopy extends ToolOutputPreviewCopy {
   statusRunning: string
 }
 
-function prettyTechnicalValue(value: unknown): string {
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
+type TechnicalSegmentKind = 'json' | 'label' | 'plain'
 
-    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-      return value
+interface TechnicalSegment {
+  kind: TechnicalSegmentKind
+  text: string
+}
+
+export type TechnicalTokenKind = 'boolean' | 'key' | 'label' | 'null' | 'number' | 'plain' | 'string'
+
+export interface TechnicalToken {
+  kind: TechnicalTokenKind
+  text: string
+}
+
+const MAX_TECHNICAL_HIGHLIGHT_CHARS = 150_000
+
+const TECHNICAL_TOKEN_CLASS: Record<TechnicalTokenKind, string | undefined> = {
+  boolean: 'text-violet-700 dark:text-violet-300',
+  key: 'text-sky-700 dark:text-sky-300',
+  label: 'font-medium text-(--ui-text-primary)',
+  null: 'text-rose-700 dark:text-rose-300',
+  number: 'text-amber-700 dark:text-amber-300',
+  plain: undefined,
+  string: 'text-emerald-700 dark:text-emerald-300'
+}
+
+const JSON_TOKEN_RE =
+  /("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*(?:"|\\?$))|\b(true|false)\b|\b(null)\b|(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/g
+
+function tokenizeJson(text: string): TechnicalToken[] {
+  const tokens: TechnicalToken[] = []
+  let lastIndex = 0
+
+  for (const match of text.matchAll(JSON_TOKEN_RE)) {
+    const start = match.index ?? 0
+
+    if (start > lastIndex) {
+      tokens.push({ kind: 'plain', text: text.slice(lastIndex, start) })
     }
 
-    try {
-      const parsed = JSON.parse(value)
+    const kind: TechnicalTokenKind = match[1]
+      ? 'key'
+      : match[2]
+        ? 'string'
+        : match[3]
+          ? 'boolean'
+          : match[4]
+            ? 'null'
+            : 'number'
 
-      return parsed && typeof parsed === 'object' ? JSON.stringify(parsed, null, 2) : value
-    } catch {
-      return value
-    }
+    tokens.push({ kind, text: match[0] })
+    lastIndex = start + match[0].length
+  }
+
+  if (lastIndex < text.length) {
+    tokens.push({ kind: 'plain', text: text.slice(lastIndex) })
+  }
+
+  return tokens
+}
+
+function prettyJsonLineSegment(line: string): TechnicalSegment {
+  const trimmed = line.trim()
+
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return { kind: 'plain', text: line }
   }
 
   try {
-    return JSON.stringify(value, null, 2)
+    const parsed = JSON.parse(trimmed)
+
+    return parsed && typeof parsed === 'object'
+      ? { kind: 'json', text: JSON.stringify(parsed, null, 2) }
+      : { kind: 'plain', text: line }
   } catch {
-    return String(value)
+    return { kind: 'plain', text: line }
   }
 }
 
-export function technicalTrace(args: unknown, result: unknown, maxChars?: number): string {
-  const parts = [
+function prettyTechnicalSegments(value: unknown): TechnicalSegment[] {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(value)
+
+        return parsed && typeof parsed === 'object'
+          ? [{ kind: 'json', text: JSON.stringify(parsed, null, 2) }]
+          : [{ kind: 'plain', text: value }]
+      } catch {
+        // Fall through to per-line JSON formatting for multi-block or NDJSON results.
+      }
+    }
+
+    if (!value.includes('\n')) {
+      return [{ kind: 'plain', text: value }]
+    }
+
+    const segments: TechnicalSegment[] = []
+    const lines = value.split('\n')
+
+    for (let i = 0; i < lines.length; i += 1) {
+      if (i > 0) {
+        segments.push({ kind: 'plain', text: '\n' })
+      }
+
+      segments.push(prettyJsonLineSegment(lines[i]!))
+    }
+
+    return segments
+  }
+
+  try {
+    const formatted = JSON.stringify(value, null, 2)
+
+    return formatted === undefined
+      ? [{ kind: 'plain', text: String(value) }]
+      : [{ kind: 'json', text: formatted }]
+  } catch {
+    return [{ kind: 'plain', text: String(value) }]
+  }
+}
+
+function buildTechnicalSegments(args: unknown, result: unknown): TechnicalSegment[] {
+  const entries = [
     ['Arguments', args],
     ['Result', result]
-  ]
-    .filter(([, value]) => value !== undefined && value !== null)
-    .map(([label, value]) => `${label}:\n${prettyTechnicalValue(value)}`)
+  ].filter(([, value]) => value !== undefined && value !== null)
 
-  return clampForDisplay(parts.join('\n\n'), maxChars)
+  const segments: TechnicalSegment[] = []
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const [label, value] = entries[i]!
+
+    if (i > 0) {
+      segments.push({ kind: 'plain', text: '\n\n' })
+    }
+
+    segments.push({ kind: 'label', text: `${label}:` })
+    segments.push({ kind: 'plain', text: '\n' })
+    segments.push(...prettyTechnicalSegments(value))
+  }
+
+  return segments
+}
+
+export function technicalTrace(args: unknown, result: unknown, maxChars?: number): string {
+  const text = buildTechnicalSegments(args, result)
+    .map(segment => segment.text)
+    .join('')
+
+  return clampForDisplay(text, maxChars)
+}
+
+export function technicalTraceTokens(args: unknown, result: unknown, maxChars?: number): TechnicalToken[] {
+  const segments = buildTechnicalSegments(args, result)
+  const fullText = segments.map(segment => segment.text).join('')
+  const clamped = clampForDisplay(fullText, maxChars)
+
+  if (!clamped) {
+    return []
+  }
+
+  if (clamped.length > MAX_TECHNICAL_HIGHLIGHT_CHARS) {
+    return [{ kind: 'plain', text: clamped }]
+  }
+
+  let activeSegments = segments
+
+  if (clamped !== fullText) {
+    const limit = maxChars ?? MAX_TOOL_RENDER_CHARS
+
+    if (limit < 0) {
+      return [{ kind: 'plain', text: clamped }]
+    }
+
+    let remaining = limit
+    const sliced: TechnicalSegment[] = []
+
+    for (const segment of segments) {
+      if (remaining <= 0) {
+        break
+      }
+
+      if (segment.text.length <= remaining) {
+        sliced.push(segment)
+        remaining -= segment.text.length
+      } else {
+        sliced.push({ kind: segment.kind, text: segment.text.slice(0, remaining) })
+        remaining = 0
+      }
+    }
+
+    const suffix = clamped.slice(limit)
+
+    if (suffix) {
+      sliced.push({ kind: 'plain', text: suffix })
+    }
+
+    activeSegments = sliced
+  }
+
+  const tokens: TechnicalToken[] = []
+
+  for (const segment of activeSegments) {
+    if (segment.kind === 'json') {
+      tokens.push(...tokenizeJson(segment.text))
+    } else if (segment.text) {
+      tokens.push({ kind: segment.kind, text: segment.text })
+    }
+  }
+
+  return tokens
 }
 
 function statusGlyph(status: ToolStatus, copy: ToolStatusCopy): ReactNode {
