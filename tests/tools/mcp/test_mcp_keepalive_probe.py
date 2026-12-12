@@ -119,6 +119,47 @@ def test_ping_cancellation_propagates_without_fallback() -> None:
     assert (session.lists, srv._ping_unsupported) == (0, False)
 
 
+@pytest.mark.parametrize("version", ["2026-07-28", "2026-11-01"])
+def test_stateless_protocol_skips_ping_and_uses_list_tools(version: str) -> None:
+    session = _FakeSession()
+    session.protocol_version = version
+    srv = _server(session)
+
+    asyncio.run(srv._keepalive_probe())
+    assert (session.pings, session.lists) == (0, 1)
+
+
+def test_discover_result_supported_versions_skips_ping() -> None:
+    session = _FakeSession()
+    srv = _server(session)
+    srv.initialize_result = SimpleNamespace(
+        capabilities=SimpleNamespace(tools=object()),
+        supported_versions=["2025-11-25", "2026-07-28"],
+    )
+
+    asyncio.run(srv._keepalive_probe())
+    assert (session.pings, session.lists) == (0, 1)
+
+
+@pytest.mark.parametrize("version", ["2025-11-25", "not-a-date", "2026-07-27"])
+def test_legacy_or_non_date_protocol_still_uses_ping(version: str) -> None:
+    session = _FakeSession()
+    session.protocol_version = version
+    srv = _server(session)
+
+    asyncio.run(srv._keepalive_probe())
+    assert (session.pings, session.lists) == (1, 0)
+
+
+def test_stateless_protocol_without_tools_capability_still_uses_ping() -> None:
+    session = _FakeSession()
+    session.protocol_version = "2026-07-28"
+    srv = _server(session, tools=False)
+
+    asyncio.run(srv._keepalive_probe())
+    assert (session.pings, session.lists) == (1, 0)
+
+
 @pytest.mark.parametrize(
     "ping_exc",
     [
