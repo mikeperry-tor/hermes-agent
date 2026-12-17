@@ -153,6 +153,9 @@ MATRIX_AUTO_THREAD=false
 | `room` | Unthreaded room messages stay in one stable room session. Real Matrix threads still use their thread root. |
 | `thread` | Unthreaded room messages synthesize a thread/session from the triggering event ID. |
 
+An unknown `MATRIX_SESSION_SCOPE` prevents the Matrix adapter from starting.
+Leave it unset for `auto`.
+
 Hermes now includes the current Matrix room name, room ID, topic, message ID,
 and a Matrix room-boundary note in the agent prompt. `/status` also shows the
 current Matrix room/session scope, and `/resume` will not silently resume a
@@ -427,7 +430,8 @@ MATRIX_E2EE_MODE=required
 
 Optional mode may fall back to non-E2EE operation when crypto setup is unavailable. Required mode fails closed instead of silently downgrading.
 
-For backwards compatibility, `MATRIX_ENCRYPTION=true` still enables required E2EE behavior.
+An unknown `MATRIX_E2EE_MODE` prevents the Matrix adapter from starting.
+When you leave it unset, `MATRIX_ENCRYPTION=true` still enables required E2EE.
 
 When E2EE is enabled, Hermes:
 
