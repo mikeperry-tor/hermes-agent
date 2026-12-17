@@ -763,7 +763,7 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
 class _Unattended:
     """One non-interactive context and the text every gate uses to explain it."""
     name: str       # "single_query" | "cron" | "unattended"
-    cfg_key: str    # approvals.<cfg_key>: approve|deny
+    cfg_key: str    # The setting under approvals for this context.
     clause: str     # "why nobody can approve" (lower-case sentence fragment)
     scope: str      # "in cron jobs" — completes "To allow ... {scope}"
     trust: str      # execute_code: "approve only if {trust}"
@@ -828,16 +828,12 @@ def _unattended_contexts() -> list[_Unattended]:
     return contexts
 
 
-def _unattended_scan(contexts: list[_Unattended] | None = None) -> tuple[list[_Unattended], _Unattended | None]:
-    """Active unattended contexts (or the given subset) and the first one whose mode is deny.
+_UNATTENDED_LLM_MODES = frozenset({"smart", "always_llm"})
 
-    Single-query is listed ahead of cron or an unattended platform. A later deny
-    still blocks: an earlier approve does not waive it (#156677).
-    """
-    if contexts is None:
-        contexts = _unattended_contexts()
-    denial = next((ctx for ctx in contexts if ctx.mode() == "deny"), None)
-    return contexts, denial
+
+def _unattended_modes() -> list[tuple[_Unattended, str]]:
+    """Resolve each live mode once for this decision, including stacked contexts."""
+    return [(ctx, ctx.mode()) for ctx in _unattended_contexts()]
 
 
 def _unattended_clause() -> str:
@@ -897,9 +893,6 @@ def _allowlisted(command: str) -> dict:
 
 def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     """Deny-mode handling for one unattended context (cron / -q / webhook); None = allow."""
-    if ctx.mode() != "deny":
-        return None
-
     def block(subject: str, noun: str = "dangerous commands",
               advice: str = "Find an alternative approach that avoids this command.") -> dict:
         return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)}
@@ -1339,7 +1332,9 @@ def _run_approval_gate(
             "single_query": single_query_deny_message, "cron": cron_deny_message,
             "unattended": unattended_deny_message,
         }
-        contexts, denial = _unattended_scan()
+        contexts = _unattended_modes()
+        # Only terminal and execute_code can request unattended guardian review.
+        denial = next((ctx for ctx, mode in contexts if mode != "approve"), None)
         if denial is not None:
             message = deny_messages[denial.name]
             if not message and denial.name == "unattended":
@@ -1350,7 +1345,7 @@ def _run_approval_gate(
             elif not message:
                 message = denial.block_message(subject, noun=noun, advice=advice)
             return _blocked(message, pattern_key=pattern_key, description=description)
-        if any(ctx.name == "single_query" for ctx in contexts):
+        if any(ctx.name == "single_query" for ctx, _ in contexts):
             # Keeps the single-query log line; the fail-closed branch below fires only
             # when no unattended context is active, and any deny already returned above.
             logger.warning("%s (pattern: %s): %s — single-query auto-approve "
@@ -1511,6 +1506,69 @@ def check_all_command_guards(command: str, env_type: str,
     return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=True)
 
 
+def _unattended_smart_gate(
+    spec: _GateSpec, command: str, description: str, pattern_key: str,
+    pattern_keys: list[str], session_key: str,
+) -> dict:
+    """Fail-closed guardian-LLM gate for unattended contexts (cron ``smart`` / ``always_llm``).
+
+    Scan-incomplete and manual-only classes fail closed without calling the guardian. Only an
+    explicit ``APPROVE`` verdict permits execution; ``DENY``, ``ESCALATE``, and errors all block.
+    """
+    if _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys:
+        return _scan_incomplete_block(_NO_REVIEWER_PRESENT)
+    if not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys):
+        return _denied(
+            f"BLOCKED: {description} requires explicit human approval and cannot be "
+            "approved automatically by smart approval in an unattended session.",
+            pattern_key=pattern_key, description=description, outcome="blocked", noun=spec.noun,
+        )
+    result, _ = _smart_gate(
+        spec, command, description, pattern_key, pattern_keys, session_key, human_present=False,
+    )
+    if result is not None and result["approved"]:
+        return result
+    if result is None:
+        # The interactive gate would ask a human to resolve an escalation.
+        _record_denial(session_key)
+        reason = "The guardian could not verify safety with no user present."
+    else:
+        reason = f"The {spec.noun} was assessed as unsafe or off-policy."
+    return _denied(
+        f"BLOCKED by smart approval: {description}. {reason} Do NOT retry.{_denial_breaker_addendum(session_key)}",
+        pattern_key=pattern_key, description=description, outcome="blocked", noun=spec.noun, smart_denied=True,
+    )
+
+
+def _unattended_command_review(command: str) -> dict:
+    """Apply deny rules before asking the guardian about a scheduled command."""
+    contexts = _unattended_modes()
+    always = any(mode == "always_llm" for _, mode in contexts)
+    if not always and _command_matches_permanent_allowlist(command):
+        return _allowlisted(command)
+    for ctx, mode in contexts:
+        if mode == "deny" and (result := _unattended_deny(command, ctx)) is not None:
+            return result
+    if not always and not any(mode == "smart" for _, mode in contexts):
+        return _approved()
+
+    findings = _command_findings(command)
+    if any(not ctx.person_asked for ctx, _ in contexts):
+        keys = {key for key, _ in findings}
+        findings.extend((key, f"remote repository write ({key})")
+                        for key in detect_remote_writes(command) if key not in keys)
+    if not always:
+        findings = [(key, desc) for key, desc in findings if not _is_permanently_approved(key)]
+        if not findings:
+            return _approved()
+    if not findings:
+        findings = [("cron_always_llm", "cron always_llm review")]
+    return _unattended_smart_gate(
+        _COMMAND_GATE, command=command, description="; ".join(desc for _, desc in findings),
+        pattern_key=findings[0][0], pattern_keys=[key for key, _ in findings], session_key=get_current_session_key(),
+    )
+
+
 def _command_guards(command: str, env_type: str, approval_callback, has_host_access: bool, *,
                     use_prepared: bool) -> dict:
     if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
@@ -1529,20 +1587,16 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     unread = hardline_scan_incomplete(command)
     if _yolo_active() or approval_mode == "off":
         return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
-    if not unread and _command_matches_permanent_allowlist(command):
-        return _allowlisted(command)
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
-    # Outside CLI/gateway/ask flows we never block on approvals: each
-    # unattended context applies its configured deny/approve mode, else allow.
+    # With nobody to answer a prompt, resolve the active unattended modes immediately.
     if not is_cli and not is_gateway and not is_ask:
         if unread:
             return _scan_incomplete_block(_NO_REVIEWER_PRESENT)
-        for ctx in _unattended_contexts():
-            result = _unattended_deny(command, ctx)
-            if result is not None:
-                return result
-        return _approved()
+        return _unattended_command_review(command)
+
+    if not unread and _command_matches_permanent_allowlist(command):
+        return _allowlisted(command)
 
     session_key = get_current_session_key()
     findings = _command_findings(command)
@@ -1631,8 +1685,8 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # whose ask bridge _presence kept is not consulted: a client on this session (/v1/runs)
     # can answer the card, so it is asked, as the terminal guards do, instead of deciding
     # from unattended_mode.
-    contexts, denial = _unattended_scan(
-        [ctx for ctx in _unattended_contexts() if not (ctx.name == "unattended" and is_ask)])
+    contexts = [(ctx, mode) for ctx, mode in _unattended_modes() if not (ctx.name == "unattended" and is_ask)]
+    denial = next((ctx for ctx, mode in contexts if mode == "deny"), None)
     if denial is not None:
         return _denied(
             f"BLOCKED: {tool} runs arbitrary local Python (including "
@@ -1640,6 +1694,12 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
             pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
         )
     if contexts:
+        if any(mode in _UNATTENDED_LLM_MODES for _, mode in contexts):
+            return _unattended_smart_gate(
+                _EXECUTE_CODE_GATE, command=f"execute_code <<'PY'\n{code}\nPY",
+                description=description, pattern_key=pattern_key, pattern_keys=[pattern_key],
+                session_key=get_current_session_key(),
+            )
         return _approved()
 
     # Only gateway/ask contexts get the one-shot whole-script approval. In an interactive CLI the script's terminal()
