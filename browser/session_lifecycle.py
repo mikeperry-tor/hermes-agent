@@ -18,10 +18,9 @@ import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from agent.proxy_bypass import loopback_connect_kwargs
-from browser import session_cdp as _session_cdp
 from browser.supervisor import SUPERVISOR_REGISTRY
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from tools import browser_harness_dirs
@@ -144,15 +143,19 @@ def _session_owner_scope(cache_key: str):
         reset_hermes_home_override(home_token)
 
 
-def _forget_session_tracking(cache_key: str, *, activity: bool = True, session: bool = False) -> None:
-    bs = _bs()
-    with bs._cleanup_lock:
-        if session:
-            bs._active_sessions.pop(cache_key, None)
-        if activity:
-            bs._session_last_activity.pop(cache_key, None)
-        bs._session_owner_homes.pop(cache_key, None)
-        bs._cleanup_failures.pop(cache_key, None)
+class _IdleSession(NamedTuple):
+    last_activity: float
+    record: Optional[dict[str, Any]]
+
+    def matches_locked(self, bs, cache_key: str) -> bool:
+        return (bs._session_last_activity.get(cache_key) == self.last_activity
+                and bs._active_sessions.get(cache_key) is self.record)
+
+
+def _forget_tracking_locked(bs, cache_key: str) -> None:
+    bs._session_last_activity.pop(cache_key, None)
+    bs._session_owner_homes.pop(cache_key, None)
+    bs._cleanup_failures.pop(cache_key, None)
 
 
 # ── Teardown ─────────────────────────────────────────────────────────────────────────────────────────
@@ -536,17 +539,31 @@ def release_session_backend(cache_key: str, session_info: dict[str, Any]) -> Non
         stop_browser(launcher_key)
 
 
-def cleanup_single_session(cache_key: str) -> None:
-    """Tear down one session by its exact key."""
+def cleanup_single_session(cache_key: str, *, idle: Optional[_IdleSession] = None) -> None:
+    """Tear down one session, skipping idle records that changed during the sweep."""
     bs = _bs()
     with bs._cleanup_lock:
         existing = bs._active_sessions.get(cache_key)
+        if idle is not None and not idle.matches_locked(bs, cache_key):
+            return
     if existing:
         _remember_supervisor_target(cache_key, existing)
-    _session_cdp.stop_cdp_supervisor(cache_key)  # close our WebSocket BEFORE the backend tears the endpoint down
+    _retire_session(cache_key, idle)
+
+
+def _retire_session(cache_key: str, idle: Optional[_IdleSession]) -> None:
+    """Detach the record, supervisor, and tracking together before any slow shutdown."""
+    bs = _bs()
     with bs._cleanup_lock:
+        if idle is not None and not idle.matches_locked(bs, cache_key):
+            return
         session_info = bs._active_sessions.pop(cache_key, None)
-    _forget_session_tracking(cache_key)
+        supervisor = SUPERVISOR_REGISTRY._pop(cache_key)
+        _forget_tracking_locked(bs, cache_key)
+    if idle is not None:
+        logger.info("Cleaning up inactive session %s (inactive for %ss)", cache_key, int(time.time() - idle.last_activity))
+    if supervisor is not None:
+        _best_effort("CDP supervisor stop", supervisor.stop)
     if session_info:
         release_session_backend(cache_key, session_info)
         logger.debug("Closed browser session %s", cache_key)
@@ -563,10 +580,10 @@ def cleanup_browser(task_id: Optional[str] = None) -> None:
             keys = [task] if task in bs._active_sessions else []
         else:
             keys = [key for key in bs._active_sessions if key == task or bs.owner_task_id(key) == task]
+        if not keys:
+            _forget_tracking_locked(bs, task)
     for key in keys:
         cleanup_single_session(key)
-    if not keys:
-        _forget_session_tracking(task)
 
 
 def cleanup_profile_browsers(home_key: str) -> None:
@@ -674,62 +691,41 @@ def reap_orphaned_browser_sessions() -> int:
 
 # ── Inactivity janitor ───────────────────────────────────────────────────────────────────────────────
 
-def _human_holds_shared_browser(cache_key: str) -> bool:
+def _cleanup_one_inactive(cache_key: str, idle: _IdleSession) -> None:
     bs = _bs()
-    with bs._cleanup_lock:
-        session_info = bs._active_sessions.get(cache_key)
-    return bool(session_info) and bs.human_holds_shared_browser(session_info)
-
-
-def _force_reap(cache_key: str) -> None:
-    """Janitor last resort after repeated failures (#100738): drop the record, release the backend."""
-    bs = _bs()
-    with bs._cleanup_lock:
-        session_info = bs._active_sessions.get(cache_key)
-    if session_info:
-        _remember_supervisor_target(cache_key, session_info)
-    _session_cdp.stop_cdp_supervisor(cache_key)
-    _forget_session_tracking(cache_key, session=True)  # untracked even if the release below fails
-    if session_info:
-        release_session_backend(cache_key, session_info)
-
-
-def _cleanup_one_inactive(cache_key: str, elapsed: int) -> None:
-    bs = _bs()
-    logger.info("Cleaning up inactive session %s (inactive for %ss)", cache_key, elapsed)
     try:
-        with _session_owner_scope(cache_key):
-            cleanup_single_session(cache_key)
-        _forget_session_tracking(cache_key)
-    except Exception as e:  # health: allow BLE001 -- counted; force-reaped after MAX_INACTIVITY_CLEANUP_FAILURES
+        cleanup_single_session(cache_key, idle=idle)
+    except Exception as e:  # health: allow BLE001 -- count failures only while the same record is idle
         with bs._cleanup_lock:
+            if not idle.matches_locked(bs, cache_key):
+                logger.warning("Browser cleanup failed after session %s changed: %s", cache_key, e)
+                return
             failures = bs._cleanup_failures[cache_key] = bs._cleanup_failures.get(cache_key, 0) + 1
         if failures < bs.MAX_INACTIVITY_CLEANUP_FAILURES:
             logger.warning("Error cleaning up inactive session %s (attempt %d/%d): %s",
                            cache_key, failures, bs.MAX_INACTIVITY_CLEANUP_FAILURES, e)
             return
         logger.error("Browser cleanup failed %d times for %s; force-reaping: %s", failures, cache_key, e)
-        try:
-            with _session_owner_scope(cache_key):
-                _force_reap(cache_key)
-        finally:
-            _forget_session_tracking(cache_key, activity=False)
+        _retire_session(cache_key, idle)
 
 
 def cleanup_inactive_sessions() -> None:
-    """Close sessions idle past ``BROWSER_SESSION_INACTIVITY_TIMEOUT`` (janitor thread), each under its owner
-    profile's scope. A human holding the Bot Desktop lease counts as activity."""
+    """Close sessions idle past ``BROWSER_SESSION_INACTIVITY_TIMEOUT`` under their owner's profile."""
     bs = _bs()
     now = time.time()
     with bs._cleanup_lock:
-        idle = [(key, int(now - last)) for key, last in bs._session_last_activity.items()
+        idle = [(key, _IdleSession(last, bs._active_sessions.get(key)))
+                for key, last in bs._session_last_activity.items()
                 if now - last > bs.BROWSER_SESSION_INACTIVITY_TIMEOUT]
-    for key, elapsed in idle:
+    for key, snapshot in idle:
         with _session_owner_scope(key):
-            if _human_holds_shared_browser(key):
-                update_session_activity(key)
+            if snapshot.record and bs.human_holds_shared_browser(snapshot.record):
+                with bs._cleanup_lock:
+                    if snapshot.matches_locked(bs, key):
+                        bs._session_last_activity[key] = time.time()
+                        bs._session_owner_homes.setdefault(key, str(get_hermes_home()))
                 continue
-        _cleanup_one_inactive(key, elapsed)
+            _cleanup_one_inactive(key, snapshot)
     _best_effort("Shared browser tab sweep", _sweep_shared_browser_tabs)
 
 
