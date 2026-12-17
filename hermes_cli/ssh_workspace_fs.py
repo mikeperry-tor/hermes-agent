@@ -227,7 +227,9 @@ printf '__HERMES_FS_SIZE__:%s\\n' "$size"
             marker = "__HERMES_FS_SIZE__:"
         command = f"""
 p={shlex.quote(target)}
-target=$(realpath "$p" 2>/dev/null || readlink -f "$p" 2>/dev/null) || {{ printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; }}
+# Preserve newlines in the target until normalize can reject a lossy path.
+target=$({{ realpath "$p" 2>/dev/null || readlink -f "$p" 2>/dev/null; }} && printf x) || {{ printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; }}
+target=${{target%?x}}
 if [ ! -e "$target" ]; then printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; fi
 if [ ! -f "$target" ]; then printf '__HERMES_FS_ERROR__:ENOTREG\\n'; exit 45; fi
 printf '__HERMES_FS_TARGET__:%s\\n' "$(printf '%s' "$target" | base64 | tr -d '\\r\\n')"
