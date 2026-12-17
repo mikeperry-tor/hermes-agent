@@ -4,18 +4,21 @@ defs plus the budgeted, byte-stable catalog listing embedded in the bridge."""
 from __future__ import annotations
 
 import functools
+import json
 import math
 import re
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from itertools import zip_longest
-from typing import Any, Literal, Optional
+from typing import Any, Iterable, Literal, Optional
 
 import snowballstemmer
 
+from tools.context import discovery_tool_filter
 from tools.mcp.models import _resolve_server_key, get_runtime_store, mcp_field
 from tools.mcp.schema import mcp_prefixed_tool_name
+from tools.registry import registry
 
 # Reserved bridge names: a user/plugin/MCP tool may not take them (registry override
 # protection rejects such registrations).
@@ -29,6 +32,19 @@ _TEXT_WEIGHT, _HINT_WEIGHT, _NAME_WEIGHT = 1, 2, 3
 _PARTIAL_COVERAGE, _STRONG_COVERAGE = 0.34, 0.60
 _SHORT_QUERY_TERMS = 3
 SourceKind = Literal["mcp", "plugin", "connectors", "other"]
+
+
+def deferred_call_note(names: Iterable[str]) -> str:
+    """Explain how a restricted fork can call its permitted deferred tools without catalog access."""
+    def _parameters(name: str) -> str:
+        schema = registry.get_schema(name) or {}
+        fn = schema.get("function") if schema.get("type") == "function" else schema
+        params = fn.get("parameters") if isinstance(fn, dict) else None
+        return json.dumps(params if isinstance(params, dict) else {}, ensure_ascii=False,
+                          separators=(",", ":"), sort_keys=True)
+
+    return (f"\n\nCall {', '.join(sorted(names))} through {TOOL_CALL_NAME} with name=<tool> and arguments "
+            "matching its parameters: " + "; ".join(f"{n} {_parameters(n)}" for n in sorted(names)) + ".")
 
 
 @dataclass
@@ -402,15 +418,15 @@ def _listing_group_label(source_name: str) -> str:
     return (source_name or "other").removeprefix("mcp-")
 
 
-def hidden_declared_sources() -> list[dict[str, Any]]:
+def hidden_declared_sources(*, permitted=None) -> list[dict[str, Any]]:
     """Return deterministic summaries for declared MCP servers hidden by their check."""
     from hermes_platform import declaration
     from tools.mcp.errors import unavailable_details
-    from tools.registry import registry
 
+    permitted = permitted or discovery_tool_filter()
     grouped: dict[str, list[Any]] = {}
     for entry in registry.get_all_entries():
-        if entry.toolset.startswith("mcp-"):
+        if entry.toolset.startswith("mcp-") and permitted(entry.name):
             grouped.setdefault(entry.toolset[4:], []).append(entry)
     rows: list[dict[str, Any]] = []
     for server_name in sorted(grouped):
@@ -428,7 +444,7 @@ def hidden_declared_sources() -> list[dict[str, Any]]:
 
 
 def build_catalog_listing_with_form(
-    deferrable: list[dict[str, Any]], *, max_tokens: int = 4000) -> tuple[Optional[str], str]:
+    deferrable: list[dict[str, Any]], *, max_tokens: int = 4000, permitted=None) -> tuple[Optional[str], str]:
     """Render the deferred-catalog manifest: ``- name: short desc`` lines grouped per source.
     Returns ``(text, form)``; form is ``"full"``, ``"names"``, ``"mixed"`` (oversized servers
     collapsed to a name + count line), ``"groups"`` (every server summarized) or ``"none"``
@@ -442,7 +458,7 @@ def build_catalog_listing_with_form(
         if name:
             label = _listing_group_label(_classify_source(name)[1])
             groups.setdefault(label, []).append((name, _short_desc(fn.get("description", ""))))
-    unavailable = hidden_declared_sources()
+    unavailable = hidden_declared_sources(permitted=permitted)
     if not groups and not unavailable:
         return None, "none"
 
