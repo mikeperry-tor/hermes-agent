@@ -428,11 +428,12 @@ class SSHEnvironment(BaseEnvironment):
         # first (bounded once for all of them; they were launched concurrently).
         wait_remote_kills(self._pending_remote_kills)
         self._pending_remote_kills = []
-        close_shared = True
-        if getattr(self, "_socket_ref_held", False):
-            self._socket_ref_held = False
-            close_shared = _release_control_socket_ref(self.control_socket)
-        if not close_shared:
+        # Explicit cleanup can run before the finalizer. Only a holder can
+        # release the last reference and close the shared master.
+        if not getattr(self, "_socket_ref_held", False):
+            return
+        self._socket_ref_held = False
+        if not _release_control_socket_ref(self.control_socket):
             return
         for socket in self._control_sockets():
             if not socket.exists():
