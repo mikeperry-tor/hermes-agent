@@ -540,6 +540,16 @@ def test_ssh_workspace_fs_stat_file_shell_distinguishes_missing_from_non_regular
         backend.stat_file(str(subdir))
     assert directory.value.code == "ENOTREG"
 
+    # A shell command substitution must not turn the link into a lookup
+    # for the distinct, already existing report.html.
+    other = tmp_path / "report.html\n"
+    other.write_text("different", encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.symlink_to(other)
+    with pytest.raises(SshWorkspaceFsError) as ambiguous:
+        backend.inspect_file(str(alias))
+    assert ambiguous.value.code == "EINVAL"
+
 
 def test_ssh_workspace_probes_succeed_under_multiplex_with_env_passthrough(monkeypatch, tmp_path):
     """Regression for #166472: Webapp SSH file probes, init_session, and ssh-rename-probe must not
