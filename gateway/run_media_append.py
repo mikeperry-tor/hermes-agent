@@ -15,7 +15,8 @@ import re
 from typing import Any, Optional
 
 from gateway.media_repair import tool_name_by_call_id as _tool_name_by_call_id
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base import BasePlatformAdapter, _AUDIO_EXTS
+from utils.path_safety import has_unsafe_path_chars
 
 # JSON-payload producers: tool name -> path fields in priority order (``{"success": true, "image": "/abs.png"}``).
 # A remote URL in a field fails ``_TOOL_MEDIA_RE`` and still needs the model to restate it.
@@ -51,6 +52,42 @@ def _json_payload_media_paths(tool_name: Optional[str], content: str) -> list[st
     if not (isinstance(payload, dict) and payload.get("success")):
         return []
     return [path for path in (payload.get(field) for field in fields) if isinstance(path, str) and path]
+
+
+def _tts_media_paths(content: str) -> tuple[list[str], bool]:
+    """Read audio artifacts and voice intent without interpreting error text as media."""
+    try:
+        payload = json.loads(content)
+    except ValueError:
+        # Only a standalone legacy tag block can bypass JSON parsing. A clipped
+        # result or an error mentioning a tag must never become an attachment.
+        if not content.lstrip().startswith(("MEDIA:", "[[audio_as_voice]]")):
+            return [], False
+        payload = {"success": True, "media_tag": content}
+    if not isinstance(payload, dict) or payload.get("success") is not True:
+        return [], False
+
+    tag = payload.get("media_tag")
+    tag = tag if isinstance(tag, str) else ""
+    voice = payload.get("voice_compatible", "[[audio_as_voice]]" in tag) is True
+    if "file_paths" in payload:
+        paths = payload["file_paths"]
+        if not isinstance(paths, list):
+            return [], False
+    elif "file_path" in payload:
+        paths = [payload["file_path"]]
+    else:
+        media, remainder = BasePlatformAdapter.extract_media(tag)
+        if remainder.strip():
+            return [], False
+        paths = [path for path, _ in media]
+
+    audio = list(dict.fromkeys(
+        path for path in paths if isinstance(path, str)
+        and re.match(_ABS_PATH_PREFIX, path) and os.path.splitext(path)[1].lower() in _AUDIO_EXTS
+        and not has_unsafe_path_chars(path) and "media:" not in path.lower()
+    ))
+    return audio, bool(audio) and voice
 
 
 def _collect_auto_append_media_tags(
@@ -94,14 +131,11 @@ def _collect_auto_append_media_tags(
             if path:
                 media_tags.append(f"MEDIA:{path}")
             continue
-        if "MEDIA:" not in content:
-            continue
-        for match in _TOOL_MEDIA_RE.finditer(content):
-            path = match.group(1).strip().rstrip('",}')
-            if path and path not in history_media_paths:
+        paths, voice = _tts_media_paths(content)
+        for path in paths:
+            if path not in history_media_paths:
                 media_tags.append(f"MEDIA:{path}")
-        if "[[audio_as_voice]]" in content:
-            has_voice_directive = True
+                has_voice_directive |= voice
 
     return media_tags, has_voice_directive
 
@@ -131,6 +165,9 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
         content = str(msg.get("content", "") or "")
         if role != "assistant":
             tool_name = tool_name_by_call_id.get(str(msg.get("tool_call_id") or msg.get("call_id") or ""))
+            if tool_name in _TTS_TOOL_NAMES:
+                paths.update(_tts_media_paths(content)[0])
+                continue
             if tool_name in _JSON_MEDIA_TOOL_PATH_FIELDS:
                 # Same structured-only rule as delivery: an echoed prompt path was never sent.
                 paths.update(_json_payload_media_paths(tool_name, content)[:1])
@@ -142,29 +179,8 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
 
 def _tts_voice_paths_from_content(content: str) -> list[str]:
     """Voice-compatible audio paths from one ``text_to_speech`` tool result (JSON or plain text)."""
-    try:
-        payload = json.loads(content)
-    except ValueError:
-        payload = None
-    if isinstance(payload, dict):
-        if not payload.get("success"):
-            return []
-        media_tag = str(payload.get("media_tag") or "")
-        if not (payload.get("voice_compatible") or "[[audio_as_voice]]" in media_tag):
-            return []
-        raw_paths = payload.get("file_paths")
-        candidates = list(raw_paths) if isinstance(raw_paths, list) else []
-        file_path = payload.get("file_path")
-        if isinstance(file_path, str) and file_path:
-            candidates.append(file_path)
-        if media_tag:
-            candidates.extend(path for path, _ in BasePlatformAdapter.extract_media(media_tag)[0])
-        return [p for p in candidates if isinstance(p, str) and p]
-    if "[[audio_as_voice]]" not in content or "MEDIA:" not in content:
-        return []
-    paths = [m.group(1).strip().rstrip('",}') for m in _TOOL_MEDIA_RE.finditer(content)]
-    paths.extend(path for path, _ in BasePlatformAdapter.extract_media(content)[0])
-    return [p for p in paths if p]
+    paths, voice = _tts_media_paths(content)
+    return paths if voice else []
 
 
 def _voice_compatible_tts_paths(

@@ -60,6 +60,19 @@ afterEach(() => {
 })
 
 describe('GPT-Live owner routing', () => {
+  it('keeps the starting gateway while microphone permission is pending', async () => {
+    installWebRTC()
+    const api = installApi()
+    setApiRequestConnection('first')
+    setApiRequestProfile('research')
+    const started = new VoiceLiveSession(handlers).start([])
+    setApiRequestConnection('second')
+    setApiRequestProfile('other')
+    await started
+
+    expect(api.mock.calls[0][0]).toMatchObject({ connectionId: 'first', profile: 'research' })
+  })
+
   it('creates the session on the chat owner (connection, profile) ahead of the active scope', async () => {
     installWebRTC()
     const api = installApi()

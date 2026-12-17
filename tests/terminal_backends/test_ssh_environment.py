@@ -384,6 +384,22 @@ def _mock_ssh_runtime(monkeypatch, tmp_path):
     return hooks
 
 
+def test_repeated_cleanup_preserves_another_environments_master(monkeypatch, _mock_ssh_runtime):
+    exits = []
+    monkeypatch.setattr(ssh_env.subprocess, "run", lambda cmd, **kw: exits.append(cmd))
+    first = ssh_env.SSHEnvironment(host="shared.example", user="alice", sync_files=False)
+    second = ssh_env.SSHEnvironment(host="shared.example", user="alice", sync_files=False)
+    assert first.control_socket == second.control_socket
+    second.control_socket.touch()
+    first.cleanup()
+    first.cleanup()
+    assert second.control_socket.exists()
+    assert not exits
+    second.cleanup()
+    assert not second.control_socket.exists()
+    assert len(exits) == 1
+
+
 class TestSSHProbeOnly:
     def test_probe_only_skips_state_sync_and_session_setup(self, _mock_ssh_runtime):
         env = ssh_env.SSHEnvironment(host="example.com", user="alice", probe_only=True)

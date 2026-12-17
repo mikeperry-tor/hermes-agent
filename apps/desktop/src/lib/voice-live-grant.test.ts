@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+
 import type { LiveHistoryMessage } from './voice-live'
 import { clearLiveGrants, GRANT_TTL_MS, noteLiveGrantConfig, prewarmLiveGrant, takeLiveGrant } from './voice-live-grant'
 
@@ -24,6 +26,8 @@ const turn = (text: string): LiveHistoryMessage => ({
 beforeEach(clearLiveGrants)
 
 afterEach(() => {
+  setApiRequestConnection(null)
+  setApiRequestProfile(null)
   vi.useRealTimers()
   Reflect.deleteProperty(window, 'hermesDesktop')
 })
@@ -40,6 +44,17 @@ describe('live session grants', () => {
 
     expect(await takeLiveGrant('grok-live', null, [])).toEqual({ ok: true, token: 'tok-1' })
     expect(api).toHaveBeenCalledTimes(2)
+  })
+
+  it('separates ambient gateways with the same profile and chat history', async () => {
+    const api = installApi()
+    setApiRequestProfile('default')
+    setApiRequestConnection('first')
+    prewarmLiveGrant('gemini-live', null, [])
+    setApiRequestConnection('second')
+
+    expect((await takeLiveGrant('gemini-live', null, [])).token).toBe('tok-1')
+    expect(api.mock.calls.map(([request]) => request.connectionId)).toEqual(['first', 'second'])
   })
 
   it('mints fresh when the chat moved on or the grant aged out', async () => {
