@@ -632,7 +632,7 @@ def _mcp_native_image_part(path: str) -> Optional[tuple[dict[str, Any], Optional
     return {"type": "image_url", "image_url": {"url": url}}, _build_scale_note(scale or None, None)
 
 
-def _mcp_result_with_native_images(text: str, image_paths: list[str]) -> Any:
+def _mcp_result_with_native_images(text: str, image_paths: list[str], *, wrapped: bool = False) -> Any:
     """*text* as-is, or the ``_multimodal`` envelope carrying the call's cached images when the active route
     takes images inside tool results — the same gate as ``vision_analyze`` and ``computer_use`` captures
     (``agent.image_input_mode``, an explicit ``auxiliary.vision`` backend, catalog vision, provider support).
@@ -672,12 +672,17 @@ def _mcp_result_with_native_images(text: str, image_paths: list[str]) -> Any:
     if not attached:
         if not notes:
             return text
-        try:
-            payload = json.loads(text)
-            payload["result"] = f"{payload.get('result') or ''}{notes}"
-            return json.dumps(payload, ensure_ascii=False)
-        except (TypeError, ValueError, AttributeError):
-            return text + notes
+        if wrapped:
+            # Keep an explicit Hermes envelope valid JSON: the refusal lines ride inside the
+            # string ``result`` field rather than after its closing brace.
+            try:
+                payload = json.loads(text)
+                if isinstance(payload, dict) and isinstance(payload.get("result"), str):
+                    payload["result"] = f"{payload['result']}{notes}"
+                    return json.dumps(payload, ensure_ascii=False)
+            except (TypeError, ValueError, AttributeError):
+                pass
+        return text + notes
     header = "The image(s) from this call are attached — inspect them with your native vision."
     return {"_multimodal": True,
             "content": [{"type": "text", "text": text}, {"type": "text", "text": header + notes}, *attached],
