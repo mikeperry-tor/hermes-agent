@@ -325,7 +325,9 @@ class TestSignalSendImageFile:
         assert captured[0]["method"] == "send"
         assert captured[0]["params"]["account"] == adapter.account
         assert captured[0]["params"]["recipient"] == ["+155****4567"]
-        assert captured[0]["params"]["attachments"] == [str(img_path)]
+        import base64
+        expected_b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+        assert captured[0]["params"]["attachments"] == [f"data:image/png;filename=chart.png;base64,{expected_b64}"]
         assert captured[0]["params"]["message"] == ""  # caption=None → ""
         # Typing indicator must be stopped before sending
         adapter._stop_typing_indicator.assert_awaited_once_with("+155****4567")
@@ -384,6 +386,58 @@ class TestSignalRecipientResolution:
         assert captured[0]["method"] == "listContacts"
         assert captured[1]["method"] == "send"
         assert captured[1]["params"]["recipient"] == ["68680952-6d86-45bc-85e0-1a4d186d53ee"]
+
+
+# ---------------------------------------------------------------------------
+# send_voice / send_video inline attachment data URIs
+# ---------------------------------------------------------------------------
+
+class TestSignalSendVoice:
+    @pytest.mark.asyncio
+    async def test_send_voice_sends_via_rpc(self, monkeypatch, tmp_path):
+        """send_voice should send audio as an inline data-URI attachment via signal-cli RPC."""
+        adapter = _make_signal_adapter(monkeypatch)
+        mock_rpc, captured = _stub_rpc({"timestamp": 1234567890})
+        adapter._rpc = mock_rpc
+        adapter._stop_typing_indicator = AsyncMock()
+
+        audio_path = tmp_path / "reply.ogg"
+        audio_path.write_bytes(b"OggS" + b"\x00" * 100)
+
+        result = await adapter.send_voice(chat_id="+155****4567", audio_path=str(audio_path))
+
+        assert result.success is True
+        assert captured[0]["method"] == "send"
+        import base64
+        expected_b64 = base64.b64encode(audio_path.read_bytes()).decode("ascii")
+        assert captured[0]["params"]["attachments"] == [f"data:audio/ogg;base64,{expected_b64}"]
+        assert captured[0]["params"]["message"] == ""  # caption=None → ""
+        adapter._stop_typing_indicator.assert_awaited_once_with("+155****4567")
+        assert 1234567890 in adapter._recent_sent_timestamps
+
+
+class TestSignalSendVideo:
+    @pytest.mark.asyncio
+    async def test_send_video_sends_via_rpc(self, monkeypatch, tmp_path):
+        """send_video should send video as an inline data-URI attachment via signal-cli RPC."""
+        adapter = _make_signal_adapter(monkeypatch)
+        mock_rpc, captured = _stub_rpc({"timestamp": 1234567890})
+        adapter._rpc = mock_rpc
+        adapter._stop_typing_indicator = AsyncMock()
+
+        vid_path = tmp_path / "demo.mp4"
+        vid_path.write_bytes(b"\x00\x00\x00\x18ftyp" + b"\x00" * 100)
+
+        result = await adapter.send_video(chat_id="+155****4567", video_path=str(vid_path))
+
+        assert result.success is True
+        assert captured[0]["method"] == "send"
+        import base64
+        expected_b64 = base64.b64encode(vid_path.read_bytes()).decode("ascii")
+        assert captured[0]["params"]["attachments"] == [f"data:video/mp4;filename=demo.mp4;base64,{expected_b64}"]
+        assert captured[0]["params"]["message"] == ""  # caption=None → ""
+        adapter._stop_typing_indicator.assert_awaited_once_with("+155****4567")
+        assert 1234567890 in adapter._recent_sent_timestamps
 
 
 # ---------------------------------------------------------------------------
