@@ -21,6 +21,9 @@ import os
 import posixpath
 import random
 import re
+import shutil
+import stat
+import tempfile
 import time
 from collections import OrderedDict
 from datetime import datetime, timezone, UTC
@@ -118,6 +121,49 @@ def _send_cmd(chat_id: str, items: list) -> str:
     syntax is a display-name lookup that silently drops unresolved names; json.dumps escapes text."""
     target = f"#{chat_id[6:]}" if chat_id.startswith("group:") else f"@{chat_id}"
     return f"/_send {target} json {json.dumps(items)}"
+
+
+# This directory is mounted only for deployments that opt into daemon file exchange.
+_SHARED_FILES = "/mnt/simplex-files"
+
+
+def _copy_transfer(source: Path, folder: Path, *, outgoing: bool) -> str:
+    """Keep outgoing copies available for asynchronous XFTP reads."""
+    suffix = source.suffix
+    if not re.fullmatch(r"\.[a-zA-Z0-9]+", suffix):
+        suffix = ""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(source, flags), "rb") as src:  # windows-footgun: ok
+        if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+            raise ValueError("Expected a regular SimpleX attachment")
+        with tempfile.NamedTemporaryFile(dir=folder, prefix="simplex_", suffix=suffix, delete=False) as dst:
+            try:
+                shutil.copyfileobj(src, dst)
+                if outgoing:
+                    os.fchmod(dst.fileno(), 0o640)
+            except OSError:
+                os.unlink(dst.name)
+                raise
+        return dst.name
+
+
+def _stage_upload(path: str) -> str:
+    from gateway.platforms.base import validate_media_delivery_path
+    safe = validate_media_delivery_path(path)
+    if not safe:
+        raise ValueError("Invalid SimpleX attachment")
+    return Path(_copy_transfer(Path(safe), Path(_SHARED_FILES), outgoing=True)).name
+
+
+def _cache_transfer(name: str) -> str:
+    from gateway.platforms.base import get_audio_cache_dir, get_document_cache_dir, get_image_cache_dir
+    if not name or name in (".", "..") or ntpath.basename(name) != name or "/" in name:
+        raise ValueError("Expected a relative SimpleX filename")
+    path = Path(_SHARED_FILES) / name
+    ext = path.suffix.lower()
+    folder = (get_image_cache_dir if ext in _IMAGE_EXTS else
+              get_audio_cache_dir if _is_audio_ext(ext) else get_document_cache_dir)
+    return _copy_transfer(path, folder(), outgoing=False)
 
 
 def _file_key(chat_item: dict, file_id: int) -> str:
@@ -556,9 +602,15 @@ class SimplexAdapter(BasePlatformAdapter):
                     return None
                 return [], [], []
             if file_path:
+                if self._uses_shared_files():
+                    if not self._may_receive_file(chat_item):
+                        return [], [], []
+                    local = await asyncio.to_thread(_cache_transfer, file_path)
+                else:
+                    local = self._root_daemon_path(file_path)
                 if file_key is not None:
                     self._mark_file_delivered(file_key)
-                return [self._root_daemon_path(file_path)], [_mime_for_ext(ext)], ([file_name] if file_name else [])
+                return [local], [_mime_for_ext(ext)], ([file_name] if file_name else [])
         return [], [], []
 
     async def _handle_chat_item(self, chat_item: dict) -> None:
@@ -608,7 +660,12 @@ class SimplexAdapter(BasePlatformAdapter):
             logger.debug("SimpleX: ignoring message with no sender")
             return
         # Attachment: chatItem.chatItem.file (sibling of meta/content/chatDir).
-        attachment = await self._resolve_chat_attachment(chat_item, chat_item_data.get("file"))
+        try:
+            attachment = await self._resolve_chat_attachment(chat_item, chat_item_data.get("file"))
+        except (ValueError, OSError) as exc:
+            logger.warning("SimpleX transfer unavailable: %s", exc)
+            text = ((text or "") + "\n[SimpleX attachment unavailable]").strip()
+            attachment = ([], [], [])
         if attachment is None:
             return
         media_urls, media_types, media_filenames = attachment
@@ -688,10 +745,23 @@ class SimplexAdapter(BasePlatformAdapter):
         returns whether the WebSocket write succeeded."""
         return await self._send_ws({"corrId": self._make_corr_id(), "cmd": command})
 
+    def _uses_shared_files(self) -> bool:
+        return os.path.normpath(self.files_folder) == _SHARED_FILES
+
     async def _send_items(self, chat_id: str, items: list, error: str) -> SendResult:
         """Send a structured ``/_send`` payload and await the reply."""
+        if self._uses_shared_files():
+            for item in items:
+                path = item.pop("filePath", None) or item["fileSource"]["filePath"]
+                try:
+                    name = await asyncio.to_thread(_stage_upload, path)
+                except (ValueError, OSError) as exc:
+                    return SendResult(success=False, error=f"SimpleX transfer failed: {exc}")
+                item["fileSource"] = {"filePath": name}
         result = await self._send_command(_send_cmd(chat_id, items))
-        return SendResult(success=True) if result is not None else SendResult(success=False, error=error)
+        if not result or result.get("type") in ("chatCmdError", "chatError"):
+            return SendResult(success=False, error=error)
+        return SendResult(success=True)
 
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
@@ -805,6 +875,8 @@ class SimplexAdapter(BasePlatformAdapter):
                 return SendResult(success=False, error=str(e))
         if not file_path or not Path(file_path).exists():
             return SendResult(success=False, error="Image file not found")
+        if self._uses_shared_files() and not self.validate_media_delivery_path(file_path):
+            return SendResult(success=False, error="Invalid SimpleX image")
         try:
             png_path, thumb_uri = self._prepare_image(file_path)
         except Exception as exc:
@@ -887,9 +959,9 @@ async def _standalone_send(
     thread_id: Optional[str] = None, media_files: Optional[list[str]] = None, force_document: bool = False,
 ) -> dict[str, Any]:
     """Ephemeral WebSocket send for ``gateway/outbound/send`` when the gateway runner is not in
-    this process (``hermes cron``). ``thread_id``/``force_document`` are signature parity only;
-    ``media_files`` is accepted but only the text body is delivered — SimpleX file transfers need
-    the daemon's filesystem-backed flow, which an ephemeral connection cannot drive safely."""
+    this process. File transfers require the live gateway adapter."""
+    if media_files:
+        return send_error("SimpleX attachments require the live gateway adapter")
     try:
         import websockets as _wsclient
     except ImportError:
@@ -938,7 +1010,9 @@ def interactive_setup() -> None:
 
 
 def register(ctx) -> None:
+    from gateway.platforms.send_targets import StandaloneSendPolicy
     ctx.register_platform(
+        standalone_send=StandaloneSendPolicy(media_via_adapter=True),
         name="simplex", label="SimpleX Chat", adapter_factory=lambda cfg: SimplexAdapter(cfg),
         dashboard_description="Talk to Hermes over SimpleX Chat via a local simplex-chat daemon.",
         docs_url="https://hermes-agent.nousresearch.com/docs/user-guide/messaging/simplex",
