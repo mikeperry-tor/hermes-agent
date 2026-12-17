@@ -974,6 +974,12 @@ class GatewayTurnPrepareMixin:
             self._hmwa_apply_message_timestamp(event, message_text)
         )
 
+        # Auto-TTS mode rides the user message ONLY when active or changed, after the refusal
+        # early-out so an aborted turn cannot consume the state transition.
+        _auto_tts_note = self._auto_tts_sidecar_note(event, source, session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if _auto_tts_note:
+            turn_sidecar_notes.append(_auto_tts_note)
+
         # Stage the notes (one-shot; consumed in run_sync) AFTER the early-out so an aborted turn
         # cannot leak them into the next turn.
         if turn_sidecar_notes and session_key:
