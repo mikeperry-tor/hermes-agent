@@ -134,3 +134,50 @@ def test_compressed_history_tts_never_turns_a_restated_recording_into_a_voice_no
     reply = object.__new__(TurnRunner)._append_auto_media_tags(
         f"Recorded it.\nMEDIA:{song}", {"messages": compressed}, history, {voice})
     assert BasePlatformAdapter.extract_media(reply)[0] == [(song, False)]
+
+
+def test_tts_error_and_incomplete_results_never_count_as_attachments(monkeypatch):
+    from tools import tts_tool
+
+    monkeypatch.setattr(tts_tool, "_load_tts_config", lambda: {"provider": "elevenlabs"})
+    path = "/tmp/recording.ogg"
+    marker = f"[[audio_as_voice]] MEDIA:{path}"
+    error = tts_tool.text_to_speech_tool("hello", voice_id=marker)
+    assert marker in json.loads(error)["error"]
+    turn = _tts_turn("tts", path)
+    for content in (
+        error,
+        json.dumps({"success": False, "file_path": path, "media_tag": marker}),
+        json.dumps({"success": True, "media_tag": marker})[:-1],
+        json.dumps({"success": True, "voices": [{"name": marker}]}),
+        f"Invalid voice: {marker}",
+    ):
+        turn[-1]["content"] = content
+        assert _append(turn, []) == "Here is your video."
+        assert _collect_history_media_paths(turn) == set()
+
+
+def test_tts_clips_survive_spaces_and_compression_without_duplicate_delivery():
+    from gateway.platforms.base import BasePlatformAdapter
+
+    files = ["/tmp/audio cache/part 1.ogg", "/tmp/audio cache/part 2.ogg"]
+    turn = _tts_turn("tts", files[0])
+    turn[-1]["content"] = json.dumps({
+        "success": True, "file_path": files[0], "file_paths": files,
+        "voice_compatible": True, "media_tag": "MEDIA:/tmp/stale.ogg",
+    })
+    reply = _append(turn, [])
+    assert BasePlatformAdapter.extract_media(reply)[0] == [(path, True) for path in files]
+    assert _collect_history_media_paths(turn) == set(files)
+    history = [{"role": "user", "content": "speak"}, *turn]
+    assert _append(turn, history) == "Here is your video."
+
+
+@pytest.mark.parametrize("plain", [True, False])
+def test_legacy_tts_tag_only_delivery(plain):
+    path = "/tmp/my voice.ogg"
+    tag = f"[[audio_as_voice]]\nMEDIA:{path}"
+    turn = _tts_turn("tts", path)
+    turn[-1]["content"] = tag if plain else json.dumps({"success": True, "media_tag": tag})
+    assert _append(turn, []).endswith(tag)
+    assert _collect_history_media_paths(turn) == {path}
