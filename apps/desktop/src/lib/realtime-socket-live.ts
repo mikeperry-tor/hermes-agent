@@ -1,4 +1,4 @@
-import type { OwnerScope } from '@/api/client'
+import { type OwnerScope, type ResolvedOwner, resolveOwnerNow } from '@/api/client'
 
 import { base64FromBytes, float32ToPcm16 } from './live-pcm'
 import { openRealtimeMic, type RealtimeMic } from './realtime-socket-mic'
@@ -128,7 +128,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   private readonly engine: RealtimeSocketEngine
   private readonly vendor: RealtimeSocketVendor
   private readonly handlers: VoiceLiveHandlers
-  private readonly owner: null | OwnerScope
+  private readonly owner: ResolvedOwner
   private socket: null | WebSocket = null
   private finalized = false
   private configured = false
@@ -158,7 +158,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     this.engine = engine
     this.vendor = REALTIME_SOCKET_VENDORS[engine]
     this.handlers = handlers
-    this.owner = owner
+    this.owner = resolveOwnerNow(owner ?? undefined)
     this.playback = new RealtimePlayback(speaking => this.handlers.onSpeakingChange?.(speaking))
     this.turns = new ResponseTurns({
       create: () => this.send({ type: 'response.create' }),
