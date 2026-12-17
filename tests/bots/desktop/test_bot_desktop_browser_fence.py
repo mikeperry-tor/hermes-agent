@@ -154,3 +154,17 @@ def test_secret_write_re_admits_after_a_takeover_during_the_code_prompt(monkeypa
     res = vault._eval_js_secret("default", "fill()")
     assert res["success"] is False and res["error_type"] == "human_has_control"
     assert evaluated == ["fill()"], "the credential must not reach the page under a human lease"
+
+
+def test_unreadable_lease_discards_result_even_before_first_takeover():
+    from browser.session import run_fenced
+
+    def corrupt():
+        path = lease._path(None)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{")
+        return {"success": True, "output": "private"}
+
+    result = run_fenced({"features": {"local": True}}, corrupt)
+    assert result.get("code") == "human_has_control"
+    assert "output" not in result
