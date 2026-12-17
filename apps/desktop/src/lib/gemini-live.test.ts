@@ -487,6 +487,20 @@ describe('GeminiLiveSession', () => {
     session.close()
   })
 
+  it('keeps a call on its original untagged backend across a gateway switch', async () => {
+    const api = installSessionApi()
+    const { session, ws } = await startLiveSession()
+    setApiRequestConnection('other')
+    setApiRequestProfile('different')
+    ws.drop()
+
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2))
+    FakeWebSocket.instances[1].openAndSetup()
+    session.close()
+    expect(api.mock.calls[1][0]).not.toHaveProperty('connectionId')
+    expect(api.mock.calls[1][0]).not.toHaveProperty('profile')
+  })
+
   it('resets turnOpen and flushes queued notices after reconnecting from a mid-turn drop', async () => {
     vi.useFakeTimers()
     const api = installSessionApi()
