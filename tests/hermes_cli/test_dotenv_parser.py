@@ -162,7 +162,7 @@ class TestLaunchAndRoutedParity:
         launch_home.mkdir()
         managed_dir.mkdir()
         monkeypatch.setenv("HERMES_HOME", str(launch_home))
-        monkeypatch.setattr("hermes_cli.managed_scope.get_managed_dir", lambda: managed_dir)
+        monkeypatch.setattr("hermes_cli.managed_scope.get_managed_dir", lambda **_kwargs: managed_dir)
 
         (launch_home / ".env").write_text("TELEGRAM_BOT_TOKEN=user-tok\n", encoding="utf-8")
         (managed_dir / ".env").write_text("TELEGRAM_BOT_TOKEN=managed-tok\n", encoding="utf-8")
@@ -178,7 +178,7 @@ class TestLaunchAndRoutedParity:
         managed_dir.mkdir()
         monkeypatch.setenv("HERMES_HOME", str(home))
         monkeypatch.delenv("MY_CHOICE", raising=False)
-        monkeypatch.setattr("hermes_cli.managed_scope.get_managed_dir", lambda: managed_dir)
+        monkeypatch.setattr("hermes_cli.managed_scope.get_managed_dir", lambda **_kwargs: managed_dir)
 
         (managed_dir / ".env").write_text(
             "MY_CHOICE=decline\nHERMES_DASHBOARD_BASIC_AUTH_PASSWORD=managed-pass-9999\n",
@@ -205,7 +205,7 @@ class TestLaunchAndRoutedParity:
         routed_home.mkdir(parents=True)
         managed_dir.mkdir()
         monkeypatch.setenv("HERMES_HOME", str(launch_home))
-        monkeypatch.setattr("hermes_cli.managed_scope.get_managed_dir", lambda: managed_dir)
+        monkeypatch.setattr("hermes_cli.managed_scope.get_managed_dir", lambda **_kwargs: managed_dir)
 
         (routed_home / ".env").write_text("DATA_DIR=${HERMES_HOME}/data\n", encoding="utf-8")
         assert build_profile_secret_scope(routed_home)["DATA_DIR"] == f"{routed_home}/data"
