@@ -1,0 +1,242 @@
+"""File path and descriptor checks run on the SSH executor."""
+
+SSH_PATH_STATE = """\
+import base64, hashlib, json, os, stat, sys
+from contextlib import contextmanager
+from pathlib import Path
+
+def resolve(path):
+    missing = []
+    while True:
+        try:
+            resolved = str(Path(path).resolve(strict=True))
+        except FileNotFoundError:
+            # Refuse a dangling link before classifying a path as missing.
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                parent, name = os.path.split(path)
+                if name in ('', '.', '..') or parent == path:
+                    raise
+                missing.append(name)
+                path = parent
+                continue
+            raise
+        if missing and not stat.S_ISDIR(os.stat(resolved).st_mode):
+            raise NotADirectoryError(resolved)
+        return os.path.join(resolved, *reversed(missing)), bool(missing)
+
+def metadata(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+@contextmanager
+def open_regular(path, expected):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode) or metadata(opened) != expected:
+            raise OSError('file changed before opening')
+        yield stream
+        if metadata(os.fstat(stream.fileno())) != expected or metadata(os.lstat(path)) != expected:
+            raise OSError('file changed while open')
+
+def observe(path):
+    try:
+        original = os.stat(path)
+    except FileNotFoundError:
+        original = None
+    resolved, missing = resolve(path)
+    if missing:
+        if original is not None:
+            raise OSError('path disappeared during resolution')
+        return resolved, 'absent', None
+    st = os.lstat(resolved)
+    info = metadata(st)
+    if original is None or metadata(original) != info:
+        raise OSError('path changed during resolution')
+    if stat.S_ISDIR(st.st_mode):
+        return resolved, 'directory', info
+    if stat.S_ISLNK(st.st_mode):
+        raise OSError('path changed during resolution')
+    if not stat.S_ISREG(st.st_mode):
+        return resolved, 'special', info
+    return resolved, 'regular', info
+
+def read_page(path, expected, offset, end, clamp):
+    hasher = hashlib.sha256()
+    sample = b''
+    pending = b''
+    page = []
+    line = 1
+    last_byte = b''
+    size = 0
+    with open_regular(path, expected) as stream:
+        for chunk in iter(lambda: stream.read(1048576), b''):
+            if not sample:
+                sample = chunk[:1000]
+            hasher.update(chunk)
+            size += len(chunk)
+            last_byte = chunk[-1:]
+            if line > end:
+                line += chunk.count(b'\\n')
+                continue
+            pieces = chunk.split(b'\\n')
+            for head in pieces[:-1]:
+                if offset <= line <= end:
+                    page.append((pending + head)[:clamp] + b'\\n')
+                pending = b''
+                line += 1
+            if offset <= line <= end:
+                pending += pieces[-1][:clamp - len(pending)]
+        if last_byte not in (b'', b'\\n') and offset <= line <= end:
+            page.append(pending + b'\\n')
+    return (base64.b64encode(b''.join(page)).decode('ascii'),
+            base64.b64encode(sample).decode('ascii'), line - 1,
+            last_byte == b'\\n', size, hasher.hexdigest())
+
+def read_bytes(path, expected, maximum):
+    with open_regular(path, expected) as stream:
+        return base64.b64encode(stream.read(maximum + 1)).decode('ascii')
+
+def directory_names(path, limit):
+    try:
+        return sorted(name for name in os.listdir(path) if not name.startswith('.'))[:limit]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+def policy_path(path):
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return path
+
+def policy_key(path):
+    text = str(path)
+    return text.casefold() if sys.platform in ('darwin', 'win32') else text
+
+def hermes_homes(targets):
+    user_home = Path.home()
+    suffix = os.environ.get('HERMES_DATA_DIR_SUFFIX', '')
+    homes = {user_home / '.hermes', user_home / ('.hermes' + suffix)}
+    configured = os.environ.get('HERMES_HOME', '').strip()
+    if configured:
+        home = Path(os.path.expandvars(configured)).expanduser().absolute()
+        homes.add(home)
+        if home.parent.name == 'profiles':
+            homes.add(home.parent.parent)
+    for base in tuple(homes):
+        profiles = base / 'profiles'
+        try:
+            homes.update(entry for entry in profiles.iterdir() if entry.is_dir())
+        except OSError:
+            pass
+        # An execute-only profiles directory can contain a readable named profile.
+        for parent in {profiles, policy_path(profiles)}:
+            prefix = policy_key(parent).rstrip(os.sep) + os.sep
+            for target in targets:
+                if policy_key(target).startswith(prefix):
+                    homes.add(Path(*target.parts[:len(parent.parts) + 1]))
+    return homes
+
+def read_policy(input_path, resolved, protected):
+    if not protected:
+        return False, False
+    files, directories = protected
+    targets = {Path(input_path), Path(resolved)}
+    target_keys = {policy_key(target) for target in targets}
+    secret = False
+    for home in hermes_homes(targets):
+        if not home.is_dir():
+            continue
+        dirs = {home, policy_path(home)}
+        for target in targets:
+            name = target.name.lower()
+            is_config = name == 'config.yaml' or name.startswith(('config.yaml.good.', 'config.yaml.corrupt.'))
+            parents = {policy_key(parent) for parent in target.parents}
+            if is_config and any(policy_key(folder) in parents for folder in dirs):
+                secret = True
+        for name in files:
+            entry = home / name
+            if policy_key(entry) in target_keys or policy_key(policy_path(entry)) in target_keys:
+                return True, secret
+        for name in directories:
+            entry = home / name
+            blocked = {policy_key(entry), policy_key(policy_path(entry))}
+            if any(target == folder or target.startswith(folder.rstrip(os.sep) + os.sep)
+                   for folder in blocked for target in target_keys):
+                return True, secret
+    return False, secret
+
+def inspect_path(path, protected):
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        raise ValueError('SSH path does not resolve to an absolute path')
+    state = observe(path)
+    return (*state, *read_policy(path, state[0], protected))
+
+"""
+
+
+def read_inspected_ssh_file(ops, state, offset: int, limit: int):
+    """Read the page and digest from the same executor file descriptor."""
+    import base64  # health: allow PLC0415 -- keep module top-level string-only until read runs
+    import hashlib  # health: allow PLC0415 -- keep module top-level string-only until read runs
+    from tools.builtin.files.operations import describe_binary_file  # health: allow PLC0415 -- avoid cycle with files package
+    from tools.builtin.files.models import ReadResult, _strip_terminal_fence_leaks  # health: allow PLC0415 -- avoid cycle with files package
+    from tools.results import get_max_line_length  # health: allow PLC0415 -- lazy import matches sibling file_operations methods
+
+    if state.kind == "absent":
+        return ops._suggest_similar_files(state.path, ssh_path=True)
+    if state.kind != "regular" or state.metadata is None:
+        return ops._not_regular_error(state.path)
+    file_size = state.metadata[2]
+    if ops._is_image(state.path):
+        return ops._image_redirect_result(file_size)
+
+    end = offset + limit - 1
+    clamp = 4 * get_max_line_length() + 1
+    try:
+        encoded, encoded_sample, total, newline, observed_size, digest = ops._ssh_file_value(
+            f"read_page({state.path!r}, {state.metadata!r}, {offset}, {end}, {clamp})")
+        if type(total) is not int or type(newline) is not bool or type(observed_size) is not int:
+            raise ValueError
+        page_bytes = base64.b64decode(encoded, validate=True)
+        page = page_bytes.decode("utf-8", "replace")
+        sample = base64.b64decode(encoded_sample, validate=True)
+        checksum = bytes.fromhex(digest)
+        if len(checksum) != hashlib.sha256().digest_size:
+            raise ValueError
+    except (TypeError, ValueError):
+        return ReadResult(error=f"Could not read the inspected SSH file {state.path!r}. Read it again before editing.")
+    if ops._is_likely_binary_bytes(sample):
+        text = ops._try_read_utf16(state.path, offset, limit, observed_size, ssh_state=state)
+        if text is not None:
+            return text
+        return ReadResult(is_binary=True, file_size=observed_size,
+                          error=f"Cannot read binary file '{state.path}' ({describe_binary_file(sample, observed_size)}).")
+    display = _strip_terminal_fence_leaks(page)
+    read_result = ops._assemble_read_result(
+        display, offset=offset, end_line=end, total_lines=total,
+        file_size=observed_size, file_ends_with_newline=newline,
+    )
+    if observed_size == file_size and display == page and page.encode("utf-8") == page_bytes:
+        read_result._snapshot = (*state.metadata, checksum)
+    return read_result
+
+
+def read_inspected_ssh_bytes(ops, state, maximum: int):
+    """Supply a document extractor with bytes from the inspected regular file."""
+    from tools.builtin.files.models import ReadResult  # health: allow PLC0415 -- avoid cycle with files package
+
+    if state.kind != "regular" or state.metadata is None:
+        return ops._not_regular_error(state.path)
+    file_size = state.metadata[2]
+    if file_size > maximum:
+        return ReadResult(error=f"SSH file exceeds the {maximum}-byte read limit.", file_size=file_size)
+    try:
+        encoded = ops._ssh_file_value(f"read_bytes({state.path!r}, {state.metadata!r}, {maximum})")
+        if not isinstance(encoded, str):
+            raise ValueError
+    except (TypeError, ValueError):
+        return ReadResult(error=f"Could not read the inspected SSH file {state.path!r}.")
+    return ReadResult(base64_content=encoded, file_size=file_size, is_binary=True)
