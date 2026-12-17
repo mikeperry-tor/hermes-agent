@@ -16,6 +16,7 @@ import html
 import importlib
 import json
 import logging
+import mimetypes
 import os
 import random
 import re
@@ -1494,7 +1495,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
 
     async def send_voice(self, chat_id: str, audio_path: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, **kwargs: Any) -> SendResult:
-        return await self._send_file_reply(chat_id, audio_path, caption, reply_to, kwargs, "audio/ogg")
+        from gateway.platforms.media_cache import mime_for_ext
+        mime = mime_for_ext(_Path(audio_path).suffix, fallback="") or mimetypes.guess_type(audio_path)[0]
+        return await self._send_file_reply(chat_id, audio_path, caption, reply_to, kwargs, mime)
 
     async def send_video(self, chat_id: str, video_path: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, **kwargs: Any) -> SendResult:
