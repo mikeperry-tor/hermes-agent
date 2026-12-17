@@ -1,4 +1,4 @@
-import type { OwnerScope } from '@/api/client'
+import { type OwnerScope, type ResolvedOwner, resolveOwnerNow } from '@/api/client'
 
 import { GeminiCaptionFilter } from './gemini-live-captions'
 import { base64FromBytes, bytesFromBase64, float32ToPcm16, resampleLinear } from './live-pcm'
@@ -180,7 +180,7 @@ function audioContextCtor(): typeof AudioContext | undefined {
 
 export class GeminiLiveSession implements VoiceLiveTransport {
   private readonly handlers: VoiceLiveHandlers
-  private readonly owner: null | OwnerScope
+  private readonly owner: ResolvedOwner
   private phase: GeminiPhase = 'idle'
   private ws: null | WebSocket = null
   private wsGen = 0
@@ -266,7 +266,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   constructor(handlers: VoiceLiveHandlers, owner: null | OwnerScope = null) {
     this.handlers = handlers
-    this.owner = owner
+    this.owner = resolveOwnerNow(owner ?? undefined)
   }
 
   get connected(): boolean {

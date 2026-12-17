@@ -1,5 +1,4 @@
-import { type OwnerScope, ownerScoped } from '@/api/client'
-import { hermesApi } from '@/hermes'
+import { hermesApiAs, type OwnerScope, type ResolvedOwner, resolveOwnerNow } from '@/api/client'
 
 import type { LiveEngineMode, LiveHistoryMessage } from './voice-live'
 
@@ -33,8 +32,8 @@ export const GRANT_TTL_MS: Partial<Record<LiveEngineMode, number>> = {
 
 const cache = new Map<string, CachedGrant>()
 
-function cacheKey(engine: LiveEngineMode, owner: null | OwnerScope): string {
-  return `${engine}|${JSON.stringify(ownerScoped(owner ?? undefined))}`
+function cacheKey(engine: LiveEngineMode, owner: ResolvedOwner): string {
+  return `${engine}|${JSON.stringify([owner.connectionId, owner.profile])}`
 }
 
 // The grant bakes the history into the persona, so only the exact same history may reuse it:
@@ -59,11 +58,10 @@ export function noteLiveGrantConfig(revision: string): void {
 /** One mint, no cache. Throws with the backend's detail (no key, vendor refusal). */
 export async function mintLiveGrant<T extends Record<string, unknown>>(
   engine: LiveEngineMode,
-  owner: null | OwnerScope,
+  owner: ResolvedOwner,
   body: Record<string, unknown>
 ): Promise<T> {
-  const response = await hermesApi<{ detail?: string; ok?: boolean } & T>({
-    ...ownerScoped(owner ?? undefined),
+  const response = await hermesApiAs<{ detail?: string; ok?: boolean } & T>(owner, {
     body: { ...body, engine },
     method: 'POST',
     path: '/api/audio/voice-live/session',
@@ -90,7 +88,8 @@ export function prewarmLiveGrant(
     return
   }
 
-  const key = cacheKey(engine, owner)
+  const resolved = resolveOwnerNow(owner ?? undefined)
+  const key = cacheKey(engine, resolved)
   const cached = cache.get(key)
   const wanted = historyKey(history)
 
@@ -98,7 +97,7 @@ export function prewarmLiveGrant(
     return
   }
 
-  const promise = mintLiveGrant(engine, owner, history.length ? { history } : {})
+  const promise = mintLiveGrant(engine, resolved, history.length ? { history } : {})
   // A failed prewarm is not an error the user sees: the call mints again and reports that one.
   promise.catch(() => cache.get(key)?.promise === promise && cache.delete(key))
   cache.set(key, { historyKey: wanted, mintedAt: Date.now(), promise })
@@ -107,10 +106,11 @@ export function prewarmLiveGrant(
 /** The prewarmed grant when it is fresh and was minted for this history, else a new mint. */
 export async function takeLiveGrant<T extends Record<string, unknown>>(
   engine: LiveEngineMode,
-  owner: null | OwnerScope,
+  owner: null | ResolvedOwner,
   history: LiveHistoryMessage[]
 ): Promise<T> {
-  const key = cacheKey(engine, owner)
+  const resolved = owner ?? resolveOwnerNow()
+  const key = cacheKey(engine, resolved)
   const cached = cache.get(key)
   cache.delete(key)
   const ttl = GRANT_TTL_MS[engine] ?? 0
@@ -123,7 +123,7 @@ export async function takeLiveGrant<T extends Record<string, unknown>>(
     }
   }
 
-  return mintLiveGrant<T>(engine, owner, history.length ? { history } : {})
+  return mintLiveGrant<T>(engine, resolved, history.length ? { history } : {})
 }
 
 /** Drop every prewarmed grant (a config change invalidates their persona/voice). */
