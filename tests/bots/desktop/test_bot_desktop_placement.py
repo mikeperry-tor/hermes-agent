@@ -240,7 +240,7 @@ def test_start_adopting_a_screen_the_sandbox_kept_records_the_marker(monkeypatch
     status/thumbnail/stop never learn the screen is ours (found live against an ssh sandbox)."""
     from bots.desktop import sandbox_host
 
-    monkeypatch.setattr(sandbox_host, "_published", lambda env, rdir: {"DISPLAY": ":20", "XAUTHORITY": f"{rdir}/Xauthority"})
+    monkeypatch.setattr(sandbox_host, "_published", lambda env, rdir, *, strict=False: {"DISPLAY": ":20", "XAUTHORITY": f"{rdir}/Xauthority"})
     monkeypatch.setattr(sandbox_host, "_remote_dir", lambda env, profile: f"/scratch/hermes-bot-desktop/{profile}")
     env = _FakeDocker()
     assert sandbox_host.start(env, "default", geometry="1280x800")["DISPLAY"] == ":20"

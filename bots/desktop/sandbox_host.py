@@ -206,11 +206,13 @@ def missing_binaries(env: Any) -> list[str]:
     return [b for b in proc.stdout.decode("utf-8", "replace").split() if b]
 
 
-def _published(env: Any, rdir: str) -> dict[str, str]:
-    proc = streams.run_in(env, ["bash", "-c", f"kill -0 $(cat {shlex.quote(rdir)}/launcher.pid 2>/dev/null) 2>/dev/null "
-                                             f"&& test -S {shlex.quote(rdir)}/rfb.sock && cat {shlex.quote(rdir)}/env"],
-                          user=_user_for(env), timeout=15)
-    if proc.returncode != 0:
+def _published(env: Any, rdir: str, *, strict: bool = False) -> dict[str, str]:
+    cmd = (f'dir={shlex.quote(rdir)}; pid=$(cat "$dir/launcher.pid" 2>/dev/null) || exit 3; '
+           'kill -0 "$pid" 2>/dev/null && test -S "$dir/rfb.sock" && test -f "$dir/env" || exit 3; cat "$dir/env"')
+    proc = streams.run_in(env, ["bash", "-c", cmd], user=_user_for(env), timeout=15)
+    if proc.returncode:
+        if strict and proc.returncode != 3:
+            raise RuntimeError("Could not inspect the desktop display in the terminal sandbox")
         return {}
     return parse_published(proc.stdout.decode("utf-8", "replace"))
 
@@ -261,7 +263,7 @@ def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
     """Bring the screen up inside ``env`` (idempotent); returns the published env. Raises RuntimeError naming
     the blocker."""
     rdir = _remote_dir(env, profile)
-    live = _published(env, rdir)
+    live = _published(env, rdir, strict=True)
     if live.get("DISPLAY"):
         # Adopting a screen the sandbox kept while this host's state was lost (fresh HERMES_HOME, a stop()
         # whose kill missed): without the marker, status/thumbnail/stop would not know it is ours.
