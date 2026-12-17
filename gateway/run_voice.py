@@ -32,6 +32,23 @@ logger = logging.getLogger("gateway.run")  # log-record parity with the origin m
 # Adapter-side per-chat auto-TTS override sets (``/voice off`` vs explicit ``/voice on``/``tts``).
 _OFF_SET, _ON_SET = "_auto_tts_disabled_chats", "_auto_tts_enabled_chats"
 _VOICE_MODES = {"off", "voice_only", "all"}
+_AUTO_TTS_SIDECAR_NOTES: dict[str, str] = {
+    "all": (
+        "[Voice reply mode: auto-TTS is ON for all replies in this chat. "
+        "Your text reply will automatically be spoken as a voice message; "
+        "do not call text_to_speech unless the user explicitly asks for a separate audio clip or a different voice.]"
+    ),
+    "voice_only": (
+        "[Voice reply mode: auto-TTS is ON for voice messages in this chat. "
+        "Replies to voice messages will automatically be spoken as a voice message "
+        "(do not call text_to_speech for them unless asked for a separate audio clip or different voice); "
+        "typed text messages remain text-only unless you call text_to_speech.]"
+    ),
+    "off": (
+        "[Voice reply mode: auto-TTS is now OFF in this chat. "
+        "Replies are text-only unless you call text_to_speech.]"
+    ),
+}
 
 
 def _is_platform_name(segment: str) -> bool:
@@ -554,43 +571,52 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         except Exception as _stts_err:
             logger.debug("Could not set up streaming TTS consumer: %s", _stts_err)
 
-    def _reply_will_be_spoken(self, source: SessionSource, message_type: object) -> bool:
-        """Whether this chat's reply goes out as audio (mode gate of ``_should_send_voice_reply``;
-        also read at turn start so the model is told its reply will be heard)."""
-        # A2A is agent-to-agent text. The adapter has no native send_voice, so
-        # global voice.auto_tts (Desktop "Read replies aloud") would synthesize
-        # an MP3 and then fail delivery with "Couldn't deliver the audio
-        # attachment." — the peer sees the failure instead of the text reply the
-        # agent already produced (#90103). Keep /voice scoped to human platforms.
-        if getattr(source.platform, "value", None) == "a2a":
-            return False
-        # A local session's speech plays in its own client: LocalSessionAdapter has no audio delivery,
-        # so an owner-side synthesis would be a paid provider call nobody hears.
-        if source.platform == Platform.LOCAL:
-            return False
-        # A live supervisor session owns the speaker for its bound chat — every classic
-        # voice reply (typed messages included) stays silent.
-        if self._voice_supervisor_owns_chat(source):
-            return False
-        chat_id = source.chat_id
-        # Also read at every messaging turn's start: a runner built without __init__ has no saved modes.
-        voice_mode = (getattr(self, "_voice_mode", None) or {}).get(self._voice_key_for_source(source))
-        is_voice_input = str(getattr(message_type, "value", message_type) or "").lower() == "voice"
-        # The runner's authz mixin provides it (every GatewayRunner composes both mixins).
-        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]
+    def _effective_auto_tts_mode(self, source: SessionSource) -> str:
+        """Resolve effective auto-TTS mode (``all`` | ``voice_only`` | ``off``) for *source*."""
+        # A2A is agent-to-agent text; local sessions play speech in their own client.
+        if getattr(source.platform, "value", None) == "a2a" or source.platform == Platform.LOCAL:
+            return "off"
+        if hasattr(self, "_voice_supervisor_owns_chat") and self._voice_supervisor_owns_chat(source):
+            return "off"
+        voice_modes = getattr(self, "_voice_mode", None) or {}
+        voice_mode = None
+        with suppress(Exception):
+            voice_mode = voice_modes.get(self._voice_key_for_source(source))
+        if voice_mode in _VOICE_MODES:
+            return voice_mode
         adapter_auto_tts = False
         adapter_auto_tts_mode = "all"
         with suppress(Exception):  # adapters without the probe read as False
-            adapter_auto_tts = bool(adapter._should_auto_tts_for_chat(chat_id))
+            adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            adapter_auto_tts = bool(adapter._should_auto_tts_for_chat(source.chat_id))
             adapter_auto_tts_mode = getattr(adapter, "_auto_tts_mode", "all")
-        # ``voice.auto_tts`` (synced into the adapter at startup) is the fallback only when the
-        # chat has no explicit mode; the chat-level all/voice_only/off choice takes precedence.
-        if not (voice_mode == "all" or (voice_mode == "voice_only" and is_voice_input)
-                or (voice_mode is None and adapter_auto_tts
-                    and (adapter_auto_tts_mode == "all" or is_voice_input))):
+        if not adapter_auto_tts:
+            return "off"
+        return "voice_only" if adapter_auto_tts_mode == "voice_only" else "all"
+
+    def _auto_tts_sidecar_note(self, event: MessageEvent, source: SessionSource, session_key: str) -> Optional[str]:
+        """Per-turn sidecar note when auto-TTS mode is active or changed; ``None`` when unchanged."""
+        if getattr(event, "internal", False):
+            return None
+        mode = self._effective_auto_tts_mode(source)
+        if session_key:
+            peek = self._peek_session_state(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            prev = peek.conversation.auto_tts_last if peek is not None else None
+            if (mode == "off" and prev is None) or mode == prev:
+                return None
+            self._session_state(session_key).conversation.auto_tts_last = mode  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return _AUTO_TTS_SIDECAR_NOTES[mode]
+        return _AUTO_TTS_SIDECAR_NOTES[mode] if mode != "off" else None
+
+    def _reply_will_be_spoken(self, source: SessionSource, message_type: object) -> bool:
+        """Whether this chat's reply goes out as audio (mode gate of ``_should_send_voice_reply``;
+        also read at turn start so the model is told its reply will be heard)."""
+        mode = self._effective_auto_tts_mode(source)
+        is_voice_input = str(getattr(message_type, "value", message_type) or "").lower() == "voice"
+        if not (mode == "all" or (mode == "voice_only" and is_voice_input)):
             logger.debug(
-                "Auto voice reply skipped: mode=%s adapter_auto_tts=%s chat=%s platform=%s",
-                voice_mode, adapter_auto_tts, chat_id, source.platform.value)
+                "Auto voice reply skipped: effective_mode=%s chat=%s platform=%s",
+                mode, source.chat_id, getattr(source.platform, "value", source.platform))
             return False
         return True
 
