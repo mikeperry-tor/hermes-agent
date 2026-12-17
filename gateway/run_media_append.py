@@ -10,6 +10,7 @@ producer added there is appended and deduped alike.
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Any, Optional
 
@@ -22,9 +23,10 @@ _JSON_MEDIA_TOOL_PATH_FIELDS: dict[str, tuple[str, ...]] = {
     "image_generate": ("host_image", "image", "agent_visible_image"),
     "video_generate": ("video",),
 }
+_TTS_TOOL_NAMES = frozenset({"text_to_speech", "text_to_speech_tool"})
 
 # Tool output may hold literal MEDIA: examples (docs, logs); only deliberate media producers may auto-append.
-_AUTO_APPEND_MEDIA_TOOL_NAMES = {"text_to_speech", "text_to_speech_tool", *_JSON_MEDIA_TOOL_PATH_FIELDS}
+_AUTO_APPEND_MEDIA_TOOL_NAMES = {*_TTS_TOOL_NAMES, *_JSON_MEDIA_TOOL_PATH_FIELDS}
 
 _ABS_PATH_PREFIX = r'(?:[A-Za-z]:[/\\]|/|~\/)'
 _MEDIA_EXTENSION = (r'\.(?:png|jpe?g|gif|webp|'
@@ -136,3 +138,74 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
         if "MEDIA:" in content:
             _add_text_media_paths(content)
     return paths
+
+
+def _tts_voice_paths_from_content(content: str) -> list[str]:
+    """Voice-compatible audio paths from one ``text_to_speech`` tool result (JSON or plain text)."""
+    try:
+        payload = json.loads(content)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict):
+        if not payload.get("success"):
+            return []
+        media_tag = str(payload.get("media_tag") or "")
+        if not (payload.get("voice_compatible") or "[[audio_as_voice]]" in media_tag):
+            return []
+        raw_paths = payload.get("file_paths")
+        candidates = list(raw_paths) if isinstance(raw_paths, list) else []
+        file_path = payload.get("file_path")
+        if isinstance(file_path, str) and file_path:
+            candidates.append(file_path)
+        if media_tag:
+            candidates.extend(path for path, _ in BasePlatformAdapter.extract_media(media_tag)[0])
+        return [p for p in candidates if isinstance(p, str) and p]
+    if "[[audio_as_voice]]" not in content or "MEDIA:" not in content:
+        return []
+    paths = [m.group(1).strip().rstrip('",}') for m in _TOOL_MEDIA_RE.finditer(content)]
+    paths.extend(path for path, _ in BasePlatformAdapter.extract_media(content)[0])
+    return [p for p in paths if p]
+
+
+def _voice_compatible_tts_paths(
+    messages: list[dict[str, Any]], history_offset: int = 0,
+    history_media_paths: Optional[set] = None,
+) -> set[str]:
+    """Expanded paths produced by current-turn voice-compatible ``text_to_speech`` calls."""
+    history_norm = {os.path.expanduser(p) for p in (history_media_paths or ()) if isinstance(p, str)}
+    new_messages = (messages[history_offset:]
+                    if history_offset and len(messages) >= history_offset else messages)
+    tool_name_by_call_id = _tool_name_by_call_id(new_messages)
+    voice_paths: set[str] = set()
+    for msg in new_messages:
+        if msg.get("role") not in ("tool", "function"):
+            continue
+        call_id = str(msg.get("tool_call_id") or msg.get("call_id") or "")
+        if tool_name_by_call_id.get(call_id) not in _TTS_TOOL_NAMES:
+            continue
+        for path in _tts_voice_paths_from_content(str(msg.get("content") or "")):
+            expanded = os.path.expanduser(path)
+            if path not in history_norm and expanded not in history_norm:
+                voice_paths.add(expanded)
+    return voice_paths
+
+
+def restore_missing_voice_directive(
+    final_response: str, messages: list[dict[str, Any]], history_offset: int = 0,
+    history_media_paths: Optional[set] = None,
+) -> str:
+    """Restore ``[[audio_as_voice]]`` when the model echoes a voice-compatible TTS ``MEDIA:``
+    path from this turn without the marker, unless ``[[as_document]]`` opts out."""
+    if ("MEDIA:" not in final_response
+            or "[[audio_as_voice]]" in final_response
+            or "[[as_document]]" in final_response):
+        return final_response
+    voice_paths = _voice_compatible_tts_paths(
+        messages, history_offset=history_offset, history_media_paths=history_media_paths,
+    )
+    if not voice_paths:
+        return final_response
+    emitted_media, _ = BasePlatformAdapter.extract_media(final_response)
+    if any(os.path.expanduser(path) in voice_paths for path, _ in emitted_media):
+        return f"{final_response}\n[[audio_as_voice]]"
+    return final_response
