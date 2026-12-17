@@ -278,8 +278,11 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
             )
             if modified_args is not None:
                 function_args = modified_args
-        except Exception as _hook_err:
-            logger.debug("pre_tool_call hook error: %s", _hook_err)
+        except Exception as _hook_err:  # health: allow BLE001 -- policy hook dispatch must fail closed
+            logger.warning("pre_tool_call hook dispatch failed for '%s': %s", function_name, type(_hook_err).__name__)
+            block_message = (
+                f"BLOCKED: pre_tool_call hook dispatch failed ({type(_hook_err).__name__})"
+            )
         if block_message is not None:
             # Not tool_error: its 2,048-character cap is for runaway exceptions, and this text is the
             # hook's instruction to the agent.
