@@ -118,7 +118,8 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
     except _bd_lease.HumanHasControl as e:
         return {"success": False, "error": str(e), "code": "human_has_control"}
     result = fn()
-    if _bd_lease.get().epoch != admitted.epoch:
+    current = _bd_lease.get()
+    if current.holder != _bd_lease.AGENT or current.epoch != admitted.epoch:
         return {"success": False, "code": "human_has_control",
                 "error": "A human took over the bot's screen while this browser command ran; its result was "
                          "discarded. Tell the user what you need; retry once they hand back."}
