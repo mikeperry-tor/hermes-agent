@@ -36,6 +36,9 @@ _approval_tool_call_id: contextvars.ContextVar[str] = _ctx("approval_tool_call_i
 # hooks so observer plugins attach marks to the REAL session scope — otherwise they fall back to a synthetic "default"
 # session whose scope never closes, so close-time exporters never ship them.
 _approval_session_id: contextvars.ContextVar[str] = _ctx("approval_session_id")
+_cron_job_context: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
+    "approval_cron_job_context", default=None,
+)
 # Interactive-CLI flag. Concurrent ACP sessions share a ThreadPoolExecutor, so mutating
 # os.environ["HERMES_INTERACTIVE"] races: one session's `finally` restore can clobber another's set mid-run, dropping
 # it onto the non-interactive auto-approve path so a dangerous command runs without the approval callback firing
@@ -180,6 +183,27 @@ def reset_current_observability_context(tokens: _Tokens) -> None:
     _approval_turn_id.reset(turn_token)
 
 
+def get_current_tool_session_id() -> str:
+    """Return the session bound to this tool invocation."""
+    return _approval_session_id.get()
+
+
+def set_cron_job_context(*, name: str = "", prompt: str = "") -> contextvars.Token[tuple[str, str] | None]:
+    """Bind the raw operator-authored cron job name and prompt for guardian scope review."""
+    clean_name = name.strip() if isinstance(name, str) else ""
+    clean_prompt = prompt.strip() if isinstance(prompt, str) else ""
+    value = (clean_name, clean_prompt) if (clean_name or clean_prompt) else None
+    return _cron_job_context.set(value)
+
+
+def reset_cron_job_context(token: contextvars.Token[tuple[str, str] | None]) -> None:
+    """Restore the prior cron job context."""
+    _cron_job_context.reset(token)
+
+
+def get_cron_job_context() -> tuple[str, str] | None:
+    """Return ``(name, raw_prompt)`` bound for the current cron run, or None."""
+    return _cron_job_context.get()
 def get_current_session_key(default: str = "default") -> str:
     """Return the active session key: approval contextvar → session_context → os.environ."""
     if session_key := _approval_session_key.get():
@@ -364,16 +388,19 @@ def _normalize_approval_mode(mode) -> str:
     return "manual"
 
 
-def _get_approval_config() -> dict:
+def _get_approval_config(*, require_fresh: bool = False) -> dict:
     """Read the approvals config block: the LIVE config-cache sub-dict
     (load_config_readonly contract) — callers must not mutate it or any nested structure.
     A :class:`FailedConfigRead` (same contents) when this read cannot vouch for ``approvals.deny``
     (:func:`_deny_rules_unverifiable`) or failed outright: the deny floor blocks on it, and every
-    reader gets its answer from this one read (#165098)."""
+    reader gets its answer from this one read (#165098). With require_fresh, preserve
+    the failure marker even when the loader supplies defaults or cached settings."""
     try:
         from hermes_cli.config import load_config_readonly
         config = load_config_readonly()
         approvals = config.get("approvals", {}) or {}
+        if require_fresh and isinstance(config, FailedConfigRead):
+            return FailedConfigRead(approvals, error=config.read_error)
         if _deny_rules_unverifiable(config):
             return FailedConfigRead(approvals, error=RuntimeError("approvals.deny rules could not be read"))
         return approvals
@@ -480,8 +507,26 @@ def _binary_approval_mode(key: str) -> str:
 
 
 def _get_cron_approval_mode() -> str:
-    """Read the cron approval mode from config. Returns 'deny' or 'approve'."""
-    return _binary_approval_mode("cron_mode")
+    """Read ``approvals.cron_mode``: 'deny' (default), 'approve', 'smart', or 'always_llm'."""
+    try:
+        # Keep the last known mode for routing. Downgrading always_llm to deny
+        # would let unflagged commands skip the guardian's policy check.
+        approvals = _get_approval_config()
+        if isinstance(approvals, FailedConfigRead):
+            return "deny"
+        raw = approvals.get("cron_mode", "deny")
+        if raw is None:
+            return "deny"
+        mode = str(raw).lower().strip()
+        if mode in {"approve", "off", "allow", "yes"}:
+            return "approve"
+        if mode in {"deny", "smart", "always_llm"}:
+            return mode
+        logger.warning("Unknown approvals.cron_mode %r - defaulting to 'deny'. "
+                       "Valid modes: deny, approve, smart, always_llm.", raw)
+        return "deny"
+    except Exception:  # health: allow BLE001 -- fail closed on config read errors
+        return "deny"
 
 
 def _get_single_query_approval_mode() -> str:
