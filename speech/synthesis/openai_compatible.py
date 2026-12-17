@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from functools import partial
 from typing import Any, Dict, Optional
 from urllib.parse import urljoin, urlparse
 
@@ -115,22 +116,53 @@ def openai_tts_instructions(oai_config: dict[str, Any], model: str) -> str:
     return text if text and _INSTRUCTED_TTS_MODEL.match(str(model or "")) else ""
 
 
-def _is_response_format_rejection(exc: Exception) -> bool:
-    """True when a speech.create() error is a backend rejecting response_format.
-
-    Several self-hosted OpenAI-compatible speech servers (Speaches/Kokoro,
-    etc.) implement only ``mp3``/``wav``/``flac``/``pcm`` and 4xx a request for
-    ``response_format="opus"`` outright — ``{"type": "literal_error", "loc":
-    ["body", "response_format"], ...}`` with HTTP 400/422 — before any audio
-    bytes exist. The post-synthesis ``_repair_ogg_container`` hook only helps
-    backends that *ignore* the parameter and write playable bytes; a rejection
-    never reaches it. This predicate is intentionally narrow so unrelated
-    4xx errors still propagate.
-    """
-    status = getattr(exc, "status_code", None)
-    if status not in (400, 422):
+def _opus_rejection(status, body) -> bool:
+    """Match format validation and encoder errors without searching echoed request fields."""
+    if status not in (400, 422, 500):
         return False
-    return "response_format" in str(exc)
+    if isinstance(body, dict):
+        loc = body.get("loc")
+        if status in (400, 422):
+            errors = body.get("errors")
+            if (body.get("param") == "response_format"
+                    or (isinstance(loc, list) and "response_format" in loc)
+                    or (isinstance(errors, dict) and "response_format" in errors)
+                    or body.get("code") in ("unsupported_response_format", "invalid_response_format")):
+                return True
+        return any(_opus_rejection(status, body.get(key)) for key in ("error", "errors", "detail", "message", "msg"))
+    if isinstance(body, list):
+        return any(_opus_rejection(status, item) for item in body)
+    if not isinstance(body, str):
+        return False
+    if status != 500 and "response_format" in body:
+        return True
+    return bool(re.search(
+        r"\b(?:opus only supports sample rates?|unsupported sample[ _-]?rate|"
+        r"sample[ _-]?rate(?: of)?(?: \d+(?: hz)?)? (?:is )?(?:unsupported|not supported)|"
+        r"unsupported (?:audio )?(?:format|codec):? [\'\"]?opus|opus (?:format|codec) (?:is )?not supported|"
+        r"opus (?:encoding|encoder) (?:failed|error)|failed to encode (?:as |to )?opus)\b",
+        body, re.IGNORECASE,
+    ))
+
+
+def _is_response_format_rejection(exc: Exception) -> bool:
+    return _opus_rejection(getattr(exc, "status_code", None), getattr(exc, "body", str(exc)))
+
+
+def _stop_opus_retries(opus_key, response) -> None:
+    """Tell the OpenAI SDK to surface deterministic Opus failures before it retries."""
+    if response.status_code not in (400, 422, 500):
+        return
+    # The MP3 request uses the same client with a fresh key.
+    if response.request.headers.get("x-idempotency-key") != opus_key:
+        return
+    response.read()
+    try:
+        body = response.json()
+    except ValueError:
+        body = response.text
+    if _opus_rejection(response.status_code, body):
+        response.headers["x-should-retry"] = "false"
 
 
 def _openai_speech_create_with_format_fallback(client, create_kwargs: dict[str, Any]):
@@ -213,14 +245,24 @@ def _generate_openai_tts(
         create_kwargs["instructions"] = instructions
     if extra_body := _openai_extra_body(oai_config):
         create_kwargs["extra_body"] = extra_body
-    client = _origin()._import_openai_client()(api_key=api_key, base_url=base_url)
+    options: dict[str, Any] = {}
+    http_client = None
+    if create_kwargs["response_format"] == "opus":
+        from openai import DefaultHttpxClient
+        hook = partial(_stop_opus_retries, create_kwargs["extra_headers"]["x-idempotency-key"])
+        http_client = DefaultHttpxClient(event_hooks={"response": [hook]})
+        options["http_client"] = http_client
+    client = None
     try:
+        client = _origin()._import_openai_client()(api_key=api_key, base_url=base_url, **options)
         _openai_speech_create_with_format_fallback(client, create_kwargs).stream_to_file(output_path)
         return output_path
     finally:
         close = getattr(client, "close", None)
         if callable(close):
             close()
+        elif http_client is not None:
+            http_client.close()
 
 
 def _generate_deepinfra_tts(text: str, output_path: str, tts_config: dict[str, Any]) -> str:
