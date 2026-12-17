@@ -423,3 +423,23 @@ def test_frozen_digests_survive_reload_and_the_compression_codec():
     via_codec = CodecGoalState.from_json(state.to_json())
     assert via_codec.gates[0].frozen == {"tests": "ab" * 32}
     assert GoalState.from_json(via_codec.to_json()).gates[0].frozen == {"tests": "ab" * 32}
+
+
+def test_managed_ssh_goal_gate_pauses_before_the_hermes_copy(backend_and_session, monkeypatch):
+    from hermes_cli import main_resume_args
+
+    backend, _session, bind = backend_and_session
+    monkeypatch.setattr(main_resume_args, "uses_managed_executor", lambda: True)
+    manager = _mgr_with_goal("gate-ssh-project")
+    manager.add_gate("sh check.sh")
+    unbind = bind(backend)
+    try:
+        with patch("hermes_cli.goals.run_gate") as run:
+            decision, judge = _evaluate_with_done_judge(manager)
+    finally:
+        unbind()
+    run.assert_not_called()
+    judge.assert_not_called()
+    assert decision["status"] == "paused"
+    assert "unavailable for an SSH executor workspace" in decision["message"]
+    assert manager.state.gates[0].attempts == 0

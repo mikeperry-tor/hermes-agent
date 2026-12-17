@@ -255,9 +255,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         with _log_suppressed(logging.WARNING, "Post-stream media extraction failed: %s"), contextlib.ExitStack() as cleanup:
             # Capture [[as_document]] before extract_media strips it: images then go via send_document.
             force_document_attachments = "[[as_document]]" in response
-            from gateway.platforms.base import BasePlatformAdapter, should_send_media_as_audio
+            from gateway.platforms.base import should_send_media_as_audio
+            from gateway.ssh_media import filter_delivery_media
             media_files, cleaned = adapter.extract_media(response)
-            media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
+            media_files = await filter_delivery_media(media_files, event)
             from gateway.platforms.docker_media_paths import stage_docker_media
             media_files, _ = await stage_docker_media(media_files, [], cleanup)
             # Strip image URLs (parity with the non-streaming chain); no extract_local_files here.
@@ -317,7 +318,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         self, response: str, source: SessionSource, adapter,
         metadata: Optional[dict[str, Any]] = None, event_message_id: Optional[str] = None,
         text_already_delivered: bool = False, deliver_media: bool = True, stream_consumer=None,
-        session_key: Optional[str] = None, inbound_message_id: Optional[str] = None,
+        session_key: Optional[str] = None, inbound_message_id: Optional[str] = None, delivery_producers=(), delivery_cwd=None,
     ) -> bool:
         """Deliver a queued response using the normal text+attachment split.
 
@@ -394,10 +395,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         # they succeeded — mirrors the ``not agent_result.get("failed")`` completed-turn guard.
         if not deliver_media:
             return True
-        await self._deliver_media_from_response(
-            response, MessageEvent(text="", source=source, message_id=event_message_id), adapter,
-            thread_metadata=metadata,
-        )
+        from gateway.ssh_media import attach_delivery_context
+        ev = attach_delivery_context(MessageEvent(text="", source=source, message_id=event_message_id), delivery_producers, delivery_cwd)
+        await self._deliver_media_from_response(response, ev, adapter, thread_metadata=metadata)
         return True
 
     def _queued_ledger_event(self, source: SessionSource, inbound_message_id: Optional[str],

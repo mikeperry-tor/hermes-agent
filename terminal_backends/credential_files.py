@@ -321,6 +321,7 @@ _CACHE_DIRS: list[tuple[str, str]] = [
     ("cache/web", "web_cache"),
     ("cache/delegation", "delegation_cache"),
     ("cache/computer_use", "computer_use_cache"),
+    ("cache/exec", "exec_spill"),
     ("cache/spillover", "cache/spillover"),  # oversized tool results; host side is canonical
     ("cache/pruned", "cache/pruned"),  # byte-exact originals of pruned tool results (the stubs name them)
     # Unswept generated image/video deliverables (#126445) need their own mount/sync
