@@ -142,7 +142,7 @@ def _socket_credential(target: Target, path: str) -> tuple[str, str]:
     try:
         ticket = reach.mint_ws_ticket(target.connection_id, for_base_url=target.base_url,
                                       actor_token=target.actor_token)
-    except _REACH_ERRORS as exc:
+    except (store.NoSuchConnection, *_REACH_ERRORS) as exc:
         raise Unreachable(str(exc)) from exc
     if ticket:
         return "ticket", ticket
@@ -170,7 +170,8 @@ def _plugin_socket_credential(target: Target, plugin_name: str, profile: Optiona
 
 async def socket_credential(target: Target, path: str) -> tuple[str, str]:
     """The ``(query name, value)`` that opens *path*'s socket on *target* for one dial: the session
-    token (token mode, SSH), or a one-use ticket (oauth mode, and the host terminal everywhere)."""
+    token (token mode, SSH), or a one-use ticket (oauth mode, and the host terminal everywhere).
+    Removing the saved gateway before the ticket lookup raises :class:`Unreachable`."""
     return await asyncio.wrap_future(_submit(_socket_credential, target, path))
 
 
