@@ -16,7 +16,9 @@ import hashlib
 import importlib
 import logging
 import os
+import sys
 import threading
+from approval.unattended_smart import UNATTENDED_LLM_MODES, unattended_command_review, unattended_modes, unattended_smart_gate
 from copy import deepcopy
 from typing import Any, Callable, Iterable, Optional
 
@@ -974,7 +976,7 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
 class _Unattended:
     """One non-interactive context and the text every gate uses to explain it."""
     name: str       # "single_query" | "cron" | "unattended"
-    cfg_key: str    # approvals.<cfg_key>: approve|deny
+    cfg_key: str    # The setting under approvals for this context.
     clause: str     # "why nobody can approve" (lower-case sentence fragment)
     scope: str      # "in cron jobs" — completes "To allow ... {scope}"
     trust: str      # execute_code: "approve only if {trust}"
@@ -1037,18 +1039,6 @@ def _unattended_contexts() -> list[_Unattended]:
             "in unattended turns", "turns Hermes starts on this profile are intentionally trusted",
         ))
     return contexts
-
-
-def _unattended_scan(contexts: list[_Unattended] | None = None) -> tuple[list[_Unattended], _Unattended | None]:
-    """Active unattended contexts (or the given subset) and the first one whose mode is deny.
-
-    Single-query is listed ahead of cron or an unattended platform. A later deny
-    still blocks: an earlier approve does not waive it (#156677).
-    """
-    if contexts is None:
-        contexts = _unattended_contexts()
-    denial = next((ctx for ctx in contexts if ctx.mode() == "deny"), None)
-    return contexts, denial
 
 
 def _unattended_clause() -> str:
@@ -1119,9 +1109,6 @@ def _allowlisted(command: str) -> dict:
 
 def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     """Deny-mode handling for one unattended context (cron / -q / webhook); None = allow."""
-    if ctx.mode() != "deny":
-        return None
-
     def block(subject: str, noun: str = "dangerous commands",
               advice: str = "Find an alternative approach that avoids this command.") -> dict:
         return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)}
@@ -1618,7 +1605,9 @@ def _run_approval_gate(
             "single_query": single_query_deny_message, "cron": cron_deny_message,
             "unattended": unattended_deny_message,
         }
-        contexts, denial = _unattended_scan()
+        contexts = unattended_modes(sys.modules[__name__])
+        # Only terminal and execute_code can request unattended guardian review.
+        denial = next((ctx for ctx, mode in contexts if mode != "approve"), None)
         if denial is not None:
             message = deny_messages[denial.name]
             if not message and denial.name == "unattended":
@@ -1629,7 +1618,7 @@ def _run_approval_gate(
             elif not message:
                 message = denial.block_message(subject, noun=noun, advice=advice)
             return _blocked(message, pattern_key=pattern_key, description=description)
-        if any(ctx.name == "single_query" for ctx in contexts):
+        if any(ctx.name == "single_query" for ctx, _ in contexts):
             # Keeps the single-query log line; the fail-closed branch below fires only
             # when no unattended context is active, and any deny already returned above.
             logger.warning("%s (pattern: %s): %s — single-query auto-approve "
@@ -1817,20 +1806,16 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     unread = hardline_scan_incomplete(command)
     if _bypass_honoured(approval_mode):
         return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
-    if not unread and _command_matches_permanent_allowlist(command):
-        return _allowlisted(command)
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
-    # Outside CLI/gateway/ask flows we never block on approvals: each
-    # unattended context applies its configured deny/approve mode, else allow.
+    # With nobody to answer a prompt, resolve the active unattended modes immediately.
     if not is_cli and not is_gateway and not is_ask:
         if unread:
             return _scan_incomplete_block(_NO_REVIEWER_PRESENT)
-        for ctx in _unattended_contexts():
-            result = _unattended_deny(command, ctx)
-            if result is not None:
-                return result
-        return _approved()
+        return unattended_command_review(sys.modules[__name__], command)
+
+    if not unread and _command_matches_permanent_allowlist(command):
+        return _allowlisted(command)
 
     session_key = get_current_session_key()
     findings = _command_findings(command)
@@ -1949,8 +1934,8 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # whose ask bridge _presence kept is not consulted: a client on this session (/v1/runs)
     # can answer the card, so it is asked, as the terminal guards do, instead of deciding
     # from unattended_mode.
-    contexts, denial = _unattended_scan(
-        [ctx for ctx in _unattended_contexts() if not (ctx.name == "unattended" and is_ask)])
+    contexts = [(ctx, mode) for ctx, mode in unattended_modes(sys.modules[__name__]) if not (ctx.name == "unattended" and is_ask)]
+    denial = next((ctx for ctx, mode in contexts if mode == "deny"), None)
     if denial is not None:
         return _denied(
             f"BLOCKED: {tool} runs arbitrary local Python (including "
@@ -1958,6 +1943,8 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
             pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
         )
     if contexts:
+        if any(mode in UNATTENDED_LLM_MODES for _, mode in contexts):
+            return unattended_smart_gate(sys.modules[__name__], _EXECUTE_CODE_GATE, f"execute_code <<'PY'\n{code}\nPY", description, pattern_key, [pattern_key], get_current_session_key())
         return _approved()
 
     # Only gateway/ask contexts get the one-shot whole-script approval. In an interactive CLI the script's terminal()
