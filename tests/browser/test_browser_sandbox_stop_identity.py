@@ -18,15 +18,35 @@ _SIGTERM_BIT = 1 << (signal.SIGTERM - 1)
 
 _STUB = textwrap.dedent("""\
     #!{python}
-    import os, signal, socket, sys, time
+    import ctypes, json, os, signal, socket, sys
+    from http.server import BaseHTTPRequestHandler, HTTPServer
     signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
     udd = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--user-data-dir="))
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(8)
-    tmp = os.path.join(udd, "DevToolsActivePort.tmp")
-    with open(tmp, "w") as f:
-        f.write(f"{{s.getsockname()[1]}}\\n/devtools/browser/stub\\n")
-    os.replace(tmp, os.path.join(udd, "DevToolsActivePort"))
-    time.sleep(120)
+    try:
+        os.symlink(f"{{socket.gethostname()}}-{{os.getpid()}}", os.path.join(udd, "SingletonLock"))
+    except FileExistsError:
+        pass
+    if {flatten_title}:
+        # Chromium flattens the NUL-delimited argv into one process title.
+        stat = open("/proc/self/stat").read().rsplit(")", 1)[1].split()
+        first, last = map(int, stat[45:47])
+        title = ctypes.string_at(first, last - first)
+        ctypes.memmove(first, title[:-1].replace(bytes([0]), b" ") + bytes([0]), len(title))
+    class DevTools(BaseHTTPRequestHandler):
+        def do_GET(self):
+            result = json.dumps({{"webSocketDebuggerUrl":
+                f"ws://127.0.0.1:{{self.server.server_port}}/devtools/browser/stub"}}).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(result)
+        def log_message(self, *args):
+            pass
+    with HTTPServer(("127.0.0.1", 0), DevTools) as server:
+        tmp = os.path.join(udd, "DevToolsActivePort.tmp")
+        with open(tmp, "w") as f:
+            f.write(f"{{server.server_port}}\\n/devtools/browser/stub\\n")
+        os.replace(tmp, os.path.join(udd, "DevToolsActivePort"))
+        server.serve_forever()
     """)
 
 
@@ -44,13 +64,13 @@ def _sigterm_pending(pid: int) -> bool:
 
 
 @pytest.fixture
-def local_sandbox(tmp_path, monkeypatch):
+def local_sandbox(tmp_path, monkeypatch, request):
     from browser import session_sandbox as browser_session_sandbox
     from bots.desktop import runtime, sandbox_host
     from terminal_backends import streams
 
     stub = tmp_path / "chromium"
-    stub.write_text(_STUB.format(python=sys.executable), encoding="utf-8")
+    stub.write_text(_STUB.format(python=sys.executable, flatten_title=getattr(request, "param", False)), encoding="utf-8")
     stub.chmod(0o755)
     env = _LocalSandbox()
     monkeypatch.setattr(browser_session_sandbox, "_launched", {})
@@ -59,8 +79,10 @@ def local_sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(streams, "forward_failures", lambda env, port: 0)
     monkeypatch.setattr(streams, "sandbox_temp_dir", lambda env: str(tmp_path))
     monkeypatch.setattr(runtime, "_sandbox_env", lambda create=False: env)
+    monkeypatch.setattr(runtime, "_owned_sandbox_env", lambda reattach=True: env)
+    monkeypatch.setattr(runtime, "tool_sandbox", lambda reattach=True: (env, {"DISPLAY": ":5"}))
     monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": ":5"})
-    monkeypatch.setattr(sandbox_host, "_user_for", lambda env: None)
+    monkeypatch.setattr(sandbox_host, "_user_for", lambda env, **_kw: None)
     monkeypatch.setattr(sandbox_host, "browser_profile_dir", lambda env: str(tmp_path / "profile"))
     monkeypatch.setattr(sandbox_host, "chromium_executable", lambda env: str(stub))
     yield browser_session_sandbox
@@ -84,12 +106,27 @@ def _launched_pid(sandbox_module, info) -> int:
     return sandbox_module._launched[info["launcher_key"]][1]
 
 
+@pytest.mark.parametrize("local_sandbox", [False, True], indirect=True)
 def test_stop_signals_the_chromium_it_launched(local_sandbox, tmp_path):
     info = local_sandbox.create_sandbox_session("task-A")
     pid = _launched_pid(local_sandbox, info)
     try:
         local_sandbox.stop_sandbox_browser(info)
         assert _sigterm_pending(pid)
+    finally:
+        _kill_if_ours(pid, tmp_path)
+
+
+def test_recycled_port_with_a_different_browser_path_is_not_the_saved_browser(local_sandbox, tmp_path):
+    info = local_sandbox.create_sandbox_session("task-A")
+    pid = _launched_pid(local_sandbox, info)
+    try:
+        env, _, _, profile, _ = local_sandbox._launched[info["launcher_key"]]
+        actual = local_sandbox._live_devtools(env, None, profile)
+        assert actual[1] == "/devtools/browser/stub"
+        active = tmp_path / "profile" / "DevToolsActivePort"
+        active.write_text(f"{actual[0]}\n/devtools/browser/previous-generation\n", encoding="utf-8")
+        assert local_sandbox._live_devtools(env, None, profile) is local_sandbox.GONE
     finally:
         _kill_if_ours(pid, tmp_path)
 
@@ -107,7 +144,8 @@ def test_stop_leaves_alone_a_pid_that_now_names_another_process(local_sandbox, t
     try:
         assert job.stdout.readline().strip() == "ready"
         env, _pid, *identity = local_sandbox._launched[key]
-        local_sandbox._launched[key] = (env, job.pid, *identity)
+        local_sandbox._launched[key] = local_sandbox._Launch(env, job.pid, *identity)
+        info["sandbox_launch"] = (job.pid, identity[0])  # reuse its pid, but keep Chromium's recorded start time
         with caplog.at_level("INFO", logger="browser.session_sandbox"):
             local_sandbox.stop_sandbox_browser(info)
         assert not _sigterm_pending(job.pid), "an unrelated process on a reused pid was signalled"
@@ -121,6 +159,7 @@ def test_start_clears_stale_singleton_files_from_replaced_container(local_sandbo
     """Regression for #166411: a replaced container leaves Singleton* symlinks pointing to the old
     container hostname; sandbox launch clears them so Chromium does not refuse to start."""
     import os
+    import socket
 
     profile = tmp_path / "profile"
     profile.mkdir()
@@ -134,13 +173,14 @@ def test_start_clears_stale_singleton_files_from_replaced_container(local_sandbo
     info = local_sandbox.create_sandbox_session("task-A")
     pid = _launched_pid(local_sandbox, info)
     try:
-        for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+        assert os.readlink(profile / "SingletonLock") == f"{socket.gethostname()}-{pid}"
+        for name in ("SingletonCookie", "SingletonSocket"):
             assert not os.path.lexists(profile / name), f"stale {name} was not cleared before launch"
     finally:
         _kill_if_ours(pid, tmp_path)
 
 
-def test_start_preserves_singleton_lock_held_by_live_local_chromium(local_sandbox, tmp_path):
+def test_start_preserves_singleton_lock_held_by_live_local_chromium(local_sandbox, tmp_path, monkeypatch):
     """If a live Chromium on this host holds SingletonLock with --user-data-dir=<profile>, launch
     must not unlink its Singleton* files."""
     import os
@@ -153,19 +193,31 @@ def test_start_preserves_singleton_lock_held_by_live_local_chromium(local_sandbo
          f"--user-data-dir={profile}"],
         stdout=subprocess.PIPE, text=True,
     )
+    spawned_pids = []
+    real_start = local_sandbox._start_chromium
+
+    def _record_start(*args, **kwargs):
+        pid, start = real_start(*args, **kwargs)
+        spawned_pids.append(pid)
+        return pid, start
+
+    monkeypatch.setattr(local_sandbox, "_start_chromium", _record_start)
     try:
         assert holder.stdout is not None and holder.stdout.readline().strip() == "ready"
-        os.symlink(f"{socket.gethostname()}-{holder.pid}", profile / "SingletonLock")
+        holder_lock = f"{socket.gethostname()}-{holder.pid}"
+        os.symlink(holder_lock, profile / "SingletonLock")
         os.symlink("1234567890", profile / "SingletonCookie")
         os.symlink("/tmp/live-chromium/SingletonSocket", profile / "SingletonSocket")
 
         info = local_sandbox.create_sandbox_session("task-A")
-        pid = _launched_pid(local_sandbox, info)
         try:
+            assert "sandbox_launch" not in info
+            assert os.readlink(profile / "SingletonLock") == holder_lock
             for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
                 assert os.path.lexists(profile / name), f"live local browser's {name} was deleted"
         finally:
-            _kill_if_ours(pid, tmp_path)
+            for pid in spawned_pids:
+                _kill_if_ours(pid, tmp_path)
     finally:
         holder.kill()
         holder.wait()
@@ -201,6 +253,24 @@ def test_clear_stale_singleton_skips_rm_when_absent_and_does_not_leak_launch_flo
     assert os.readlink(profile / "SingletonLock") == "live-host-42"
     os.unlink(profile / "SingletonLock")
 
+    # A running Chromium on Linux may flatten /proc/<pid>/cmdline into one space-separated string.
+    flattened_cmdline = tmp_path / "flattened.cmdline"
+    flattened_cmdline.write_bytes(f"/usr/bin/chromium --remote-debugging-port=0 --user-data-dir={profile} about:blank\x00".encode())
+    os.symlink("this-host-4242", profile / "SingletonLock")
+    probe_script = _CLEAR_STALE_SINGLETON.replace('"/proc/$lp/cmdline"', '"$FLAT_CMDLINE"')
+    flattened = subprocess.run(
+        [
+            "bash", "-c",
+            'u=$1; FLAT_CMDLINE=$2; uname() { echo "this-host"; }; '
+            'rm() { echo "CALLED_RM $*"; }; ' + probe_script,
+            "probe", str(profile), str(flattened_cmdline),
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    assert flattened.stdout == "", f"rm ran on live Chromium with flattened cmdline: {flattened.stdout!r}"
+    assert os.readlink(profile / "SingletonLock") == "this-host-4242"
+    os.unlink(profile / "SingletonLock")
+
     # Cross-process launch lock is created alongside profile and released once launch returns (fd 9 closed in child).
     info = local_sandbox.create_sandbox_session("task-A")
     pid = _launched_pid(local_sandbox, info)
@@ -210,5 +280,25 @@ def test_clear_stale_singleton_skips_rm_when_absent_and_does_not_leak_launch_flo
             with open(lockfile, "a+", encoding="utf-8") as fh:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    finally:
+        _kill_if_ours(pid, tmp_path)
+
+
+def test_recover_launch_matches_profile_path_containing_glob_characters(local_sandbox, tmp_path, monkeypatch):
+    from bots.desktop import sandbox_host
+
+    glob_profile = tmp_path / "profile[glob]?*"
+    monkeypatch.setattr(sandbox_host, "browser_profile_dir", lambda _env: str(glob_profile))
+    info = local_sandbox.create_sandbox_session("task-glob")
+    pid = _launched_pid(local_sandbox, info)
+    try:
+        env, _pid, start_time, profile, devtools_path = local_sandbox._launched[info["launcher_key"]]
+        assert profile == str(glob_profile)
+        recovered = local_sandbox._recover_launch(env, None, profile)
+        assert (recovered.pid, recovered.start) == (pid, start_time)
+        recovered_ready = local_sandbox._recover_launch(env, None, profile, devtools_path)
+        assert (recovered_ready.pid, recovered_ready.start, recovered_ready.devtools_path) == (
+            pid, start_time, devtools_path,
+        )
     finally:
         _kill_if_ours(pid, tmp_path)
