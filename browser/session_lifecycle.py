@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
 from agent.proxy_bypass import loopback_connect_kwargs
-from browser.supervisor import SUPERVISOR_REGISTRY
+from browser import supervisor as browser_supervisor
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from tools import browser_harness_dirs
@@ -248,11 +248,11 @@ def _stop_session_daemons(cache_key: str, session_info: dict[str, Any], daemons:
 
 def _supervisor_driven_target(cache_key: str, session_info: dict[str, Any], *,
                               allow_owner_lookup: bool = True) -> Optional[str]:
-    sup = SUPERVISOR_REGISTRY.get(cache_key)
+    sup = browser_supervisor.SUPERVISOR_REGISTRY.get(cache_key)
     if sup is None and allow_owner_lookup:
         owner = session_info.get("owner_task_id") or _bs().owner_task_id(cache_key)
         if owner and owner != cache_key:
-            sup = SUPERVISOR_REGISTRY.get(owner)
+            sup = browser_supervisor.SUPERVISOR_REGISTRY.get(owner)
     target = getattr(sup, "_driven_target_id", None) if sup is not None else None
     return target if isinstance(target, str) and target else None
 
@@ -565,7 +565,7 @@ def _retire_session(cache_key: str, idle: Optional[_IdleSession]) -> None:
         if idle is not None and not idle.matches_locked(bs, cache_key):
             return
         session_info = bs._active_sessions.pop(cache_key, None)
-        supervisor = SUPERVISOR_REGISTRY._pop(cache_key)
+        supervisor = browser_supervisor.SUPERVISOR_REGISTRY._pop(cache_key)
         _forget_tracking_locked(bs, cache_key)
     if idle is not None:
         logger.info("Cleaning up inactive session %s (inactive for %ss)", cache_key, int(time.time() - idle.last_activity))
@@ -603,8 +603,7 @@ def cleanup_profile_browsers(home_key: str) -> None:
         cleanup_single_session(key)
 
     def _stop_supervisors():
-        from browser.supervisor import SUPERVISOR_REGISTRY
-        SUPERVISOR_REGISTRY.stop_home(home_key)
+        browser_supervisor.SUPERVISOR_REGISTRY.stop_home(home_key)
     _best_effort("CDP supervisor stop", _stop_supervisors)
 
     def _stop_harness():
@@ -631,8 +630,7 @@ def cleanup_all_browsers() -> None:
         _best_effort(f"browser cleanup for {key}", lambda key=key: _cleanup_in_owner_scope(key))
 
     def _stop_supervisors():
-        from browser.supervisor import SUPERVISOR_REGISTRY
-        SUPERVISOR_REGISTRY.stop_all()
+        browser_supervisor.SUPERVISOR_REGISTRY.stop_all()
     _best_effort("CDP supervisor stop", _stop_supervisors)
 
     def _stop_harness():
