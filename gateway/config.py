@@ -710,6 +710,7 @@ class GatewayConfig:
     filter_silence_narration: bool = True
     stt_enabled: bool = True  # Auto-transcribe inbound voice messages
     stt_echo_transcripts: bool = True  # Echo raw STT transcripts back to the user
+    stt_include_audio_path: bool = True  # Append [User sent audio: <path>] after successful STT
     group_sessions_per_user: bool = True  # Isolate group sessions per participant when user IDs exist
     thread_sessions_per_user: bool = False  # False = threads shared across participants
     max_concurrent_sessions: Optional[int] = None  # Positive int caps simultaneous active sessions
@@ -760,7 +761,8 @@ class GatewayConfig:
     # Scalar fields serialized verbatim by ``to_dict`` (in output order).
     _SCALAR_DICT_FIELDS = (
         "write_sessions_json", "always_log_local", "filter_silence_narration", "stt_enabled",
-        "stt_echo_transcripts", "group_sessions_per_user", "thread_sessions_per_user",
+        "stt_echo_transcripts", "stt_include_audio_path", "group_sessions_per_user",
+        "thread_sessions_per_user",
         "max_concurrent_sessions", "multiplex_profiles",
         "on_all_adapters_down",
         "room_link_url", "systemd_watchdog_seconds", "loop_watchdog",
@@ -885,6 +887,10 @@ class GatewayConfig:
 
         from gateway.profile_routing import parse_profile_routes
 
+        stt_include_audio_path_default = _gateway_bool(
+            os.environ.get("HERMES_STT_INCLUDE_AUDIO_PATH"), True  # health: allow HX002 -- explicit opt-out env fallback for stt.include_audio_path
+        )
+
         return cls(
             platforms=by_platform("platforms", PlatformConfig.from_dict, dicts_only=True),
             reset_triggers=data.get("reset_triggers", ["/new", "/reset"]),
@@ -893,6 +899,10 @@ class GatewayConfig:
             **{name: _gateway_bool(data.get(name), default) for name, default in _TOPLEVEL_BOOL_DEFAULTS.items()},
             stt_enabled=_gateway_bool(stt_setting("stt_enabled", "enabled"), True),
             stt_echo_transcripts=_gateway_bool(stt_setting("stt_echo_transcripts", "echo_transcripts"), True),
+            stt_include_audio_path=_gateway_bool(
+                stt_setting("stt_include_audio_path", "include_audio_path"),
+                stt_include_audio_path_default,
+            ),
             multiplex_profiles=None if multiplex_profiles is None else _gateway_bool(multiplex_profiles, True),
             room_link_url=room_link_url if isinstance(room_link_url, str) else None,
             systemd_watchdog_seconds=systemd_watchdog_seconds,
