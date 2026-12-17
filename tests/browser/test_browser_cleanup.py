@@ -133,6 +133,57 @@ class TestInactivityJanitorMultiplex:
         assert "t1" not in bs._active_sessions
         assert "t1" not in bs._session_owner_homes
 
+    def test_earlier_cleanup_can_refresh_another_idle_session(self, monkeypatch):
+        bs._active_sessions.update(a={"session_name": "a"}, b={"session_name": "b"})
+        bs._session_last_activity.update(a=1.0, b=1.0)
+        closed = []
+
+        def release(key, info):
+            closed.append(key)
+            lifecycle.update_session_activity("b")
+
+        monkeypatch.setattr(lifecycle, "release_session_backend", release)
+        lifecycle.cleanup_inactive_sessions()
+        assert closed == ["a"]
+        assert bs._active_sessions["b"]["session_name"] == "b"
+        assert bs._session_last_activity["b"] > 1.0
+
+    @pytest.mark.parametrize("failed", [False, True])
+    def test_replacement_keeps_tracking_when_old_backend_closes(self, monkeypatch, failed):
+        bs._active_sessions["task"] = {"session_name": "old"}
+        bs._session_last_activity["task"] = 1.0
+        replacement = {"session_name": "new"}
+
+        def release(key, info):
+            lifecycle.update_session_activity(key)
+            bs._active_sessions[key] = replacement
+            if failed:
+                raise RuntimeError("old backend unavailable")
+
+        monkeypatch.setattr(lifecycle, "release_session_backend", release)
+        lifecycle.cleanup_inactive_sessions()
+        assert bs._active_sessions["task"] is replacement
+        assert bs._session_last_activity["task"] > 1.0
+        assert "task" in bs._session_owner_homes
+        assert "task" not in bs._cleanup_failures
+
+    def test_failed_cleanup_cannot_force_reap_a_replacement(self, monkeypatch):
+        bs._active_sessions["task"] = {"session_name": "old"}
+        bs._session_last_activity["task"] = 1.0
+        bs._cleanup_failures["task"] = bs.MAX_INACTIVITY_CLEANUP_FAILURES - 1
+        replacement = {"session_name": "new"}
+
+        def fail(key, **kwargs):
+            # A different record can have the same timestamp.
+            bs._active_sessions[key] = replacement
+            bs._cleanup_failures.pop(key)
+            raise RuntimeError("old cleanup failed")
+
+        monkeypatch.setattr(lifecycle, "cleanup_single_session", fail)
+        lifecycle.cleanup_inactive_sessions()
+        assert bs._active_sessions["task"] is replacement
+        assert "task" not in bs._cleanup_failures
+
     def test_repeated_failures_force_reap_and_close_cloud_session(self):
         from unittest.mock import MagicMock
 
