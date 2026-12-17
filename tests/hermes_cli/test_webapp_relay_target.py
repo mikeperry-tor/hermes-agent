@@ -9,6 +9,7 @@ import asyncio
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -114,6 +115,20 @@ def test_requests_waiting_on_one_dial_never_dial_a_removed_gateway_again(unanswe
     statuses, after = asyncio.run(scenario())
     assert unanswered.dials == ["192.0.2.1"]
     assert statuses == [409] * _WORKERS and after == 404
+
+
+def test_gateway_removed_before_ticket_mint_is_unreachable(unanswered):
+    from hermes_cli import gateway_connections as store
+    from hermes_cli import webapp_relay_target as relay
+
+    cid = _save_ssh("192.0.2.1")
+    target = SimpleNamespace(connection_id=cid, base_url="http://127.0.0.1:1234", actor_token="",
+                             headers={}, dial="", principal="")
+    store.remove_connection(cid)
+    with pytest.raises(relay.Unreachable) as exc:
+        asyncio.run(relay.socket_credential(target, "/api/ws"))
+    assert isinstance(exc.value.__cause__, store.NoSuchConnection)
+    assert not unanswered.dials
 
 
 def test_a_caller_that_gives_up_leaves_the_shared_resolution_to_the_others(unanswered, monkeypatch):
