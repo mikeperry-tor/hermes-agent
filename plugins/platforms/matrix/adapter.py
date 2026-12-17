@@ -46,6 +46,7 @@ from html import escape as _html_escape
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
+from .dashboard_card import DASHBOARD_CARD, normalize_e2ee_mode, normalize_session_scope
 from agent.i18n import t
 from agent.secret_scope import get_secret
 from gateway.platforms._shared import (
@@ -412,21 +413,15 @@ def _check_e2ee_deps() -> bool:
         return False
 
 
-def _normalize_e2ee_mode(value: Any) -> str:
-    raw = str(value or "").strip().lower()
-    if raw in ("required", "require", "true", "1", "yes", "on"):
-        return "required"
-    if raw in ("optional", "prefer", "preferred"):
-        return "optional"
-    return "off"
-
-
 def _resolve_e2ee_mode(extra: Optional[dict[str, Any]] = None) -> str:
     """Resolve E2EE mode with MATRIX_ENCRYPTION backwards compatibility."""
     extra = extra or {}
-    explicit = extra.get("e2ee_mode") or _get_scoped_secret("MATRIX_E2EE_MODE", "")
-    if explicit:
-        return _normalize_e2ee_mode(explicit)
+    explicit = extra.get("e2ee_mode")
+    # A false YAML scalar still defers to the profile's encryption settings.
+    if explicit in (None, False) or not str(explicit).strip():
+        explicit = _get_scoped_secret("MATRIX_E2EE_MODE", "")
+    if str(explicit).strip():
+        return normalize_e2ee_mode(explicit)
     legacy_enabled = extra.get("encryption", _env_truthy("MATRIX_ENCRYPTION"))
     return "required" if legacy_enabled else "off"
 
@@ -699,8 +694,8 @@ class MatrixAdapter(BasePlatformAdapter):
         self._auto_thread: bool = self._extra_truthy(config, "auto_thread", "MATRIX_AUTO_THREAD", "true")
         self._dm_auto_thread: bool = _env_truthy("MATRIX_DM_AUTO_THREAD", "false")
         self._dm_mention_threads: bool = self._extra_truthy(config, "dm_mention_threads", "MATRIX_DM_MENTION_THREADS", "false")
-        raw_session_scope = str(_extra_or_secret(config.extra, "session_scope", "MATRIX_SESSION_SCOPE", "auto")).strip().lower()
-        self._matrix_session_scope = raw_session_scope if raw_session_scope in {"auto", "room", "thread"} else "auto"
+        self._matrix_session_scope = normalize_session_scope(
+            _extra_or_secret(config.extra, "session_scope", "MATRIX_SESSION_SCOPE", "auto"))
         self._process_notices: bool = self._extra_truthy(config, "process_notices", "MATRIX_PROCESS_NOTICES", "false")
         self._reactions_enabled: bool = str(_extra_or_secret(config.extra, "reactions", "MATRIX_REACTIONS", "true")).lower() not in {"false", "0", "no"}
         self._pending_reactions: dict[tuple[str, str], str] = {}
@@ -3126,7 +3121,6 @@ def _is_connected(config) -> bool:
 def register(ctx) -> None:
     from .adapter_hint import PLATFORM_HINT
     from .send_targets import SEND_ENTRY_KWARGS
-    from .dashboard_card import DASHBOARD_CARD
     from . import gateway_env  # env -> GatewayConfig bridge (gateway.config_env)
     ctx.register_platform(
         **SEND_ENTRY_KWARGS,  # send_message target syntax + routing
