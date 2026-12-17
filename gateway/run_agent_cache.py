@@ -949,6 +949,7 @@ class GatewayAgentCacheMixin:
         if state is not None:
             state.conversation.ephemeral_pin = None
             state.conversation.vc_last = None
+            state.conversation.auto_tts_last = None
         # Tests build runners with ``_agent_cache_lock = None``; evict lock-free then. With the lock
         # present ``_agent_cache`` is read directly (an initialized runner always has it).
         _lock = getattr(self, "_agent_cache_lock", None)
