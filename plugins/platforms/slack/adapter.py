@@ -4894,6 +4894,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             ext = _resolve_slack_audio_ext(f, mimetype)
             cached = await self._download_slack_file(url, ext, audio=True, team_id=team_id)
             if kind == "audio":
+                if not _is_slack_voice_clip(f):
+                    mimetype += "; disposition=attachment"
                 return cached, mimetype, ""
             # Voice clips are audio-only MP4 Slack may label video/mp4; cache
             # as audio/* so the gateway routes to STT, not video understanding.
