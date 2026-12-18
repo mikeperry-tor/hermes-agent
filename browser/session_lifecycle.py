@@ -149,10 +149,14 @@ def _forget_session_tracking(cache_key: str, *, activity: bool = True, session: 
     with bs._cleanup_lock:
         if session:
             bs._active_sessions.pop(cache_key, None)
-        if activity:
-            bs._session_last_activity.pop(cache_key, None)
-        bs._session_owner_homes.pop(cache_key, None)
-        bs._cleanup_failures.pop(cache_key, None)
+        _forget_tracking_locked(bs, cache_key, activity=activity)
+
+
+def _forget_tracking_locked(bs, cache_key: str, *, activity: bool = True) -> None:
+    if activity:
+        bs._session_last_activity.pop(cache_key, None)
+    bs._session_owner_homes.pop(cache_key, None)
+    bs._cleanup_failures.pop(cache_key, None)
 
 
 # ── Teardown ─────────────────────────────────────────────────────────────────────────────────────────
@@ -526,27 +530,38 @@ def release_session_backend(cache_key: str, session_info: dict[str, Any]) -> Non
         return
     if _launcher_key_in_use(launcher_key, session_info) or features.get("real_profile"):
         _release_shared_session_tabs(cache_key, session_info)
-        return  # shared browser stays up: close this session's tabs and enforce tab cap
-    _forget_shared_browser_tabs(cache_key, launcher_key)
+        if not features.get("sandbox"):
+            return  # shared browser stays up: close this session's tabs and enforce tab cap
+    else:
+        _forget_shared_browser_tabs(cache_key, launcher_key)
     if features.get("sandbox"):
+        # The sandbox checks use under the same lock as attaching to Chromium.
         from browser.session_sandbox import stop_sandbox_browser
         stop_sandbox_browser(session_info)
     else:
         from browser.launcher import stop_browser
-        stop_browser(launcher_key)
+        stop_browser(launcher_key, expected_cdp_url=session_info.get("cdp_url"))
 
 
-def cleanup_single_session(cache_key: str) -> None:
-    """Tear down one session by its exact key."""
+def cleanup_single_session(cache_key: str, *, expected: Optional[dict[str, Any]] = None) -> None:
+    """Tear down one session. Liveness probes can retire only the record they inspected."""
+    # health: allow PLC0415 -- supervisor loads lazily on teardown
+    from browser.supervisor import SUPERVISOR_REGISTRY
     bs = _bs()
     with bs._cleanup_lock:
         existing = bs._active_sessions.get(cache_key)
+        if expected is not None and existing is not expected:
+            return
     if existing:
         _remember_supervisor_target(cache_key, existing)
-    _session_cdp.stop_cdp_supervisor(cache_key)  # close our WebSocket BEFORE the backend tears the endpoint down
     with bs._cleanup_lock:
+        if expected is not None and bs._active_sessions.get(cache_key) is not expected:
+            return
         session_info = bs._active_sessions.pop(cache_key, None)
-    _forget_session_tracking(cache_key)
+        supervisor = SUPERVISOR_REGISTRY.detach(cache_key)
+        _forget_tracking_locked(bs, cache_key)
+    if supervisor is not None:
+        _best_effort("CDP supervisor stop", supervisor.stop)
     if session_info:
         release_session_backend(cache_key, session_info)
         logger.debug("Closed browser session %s", cache_key)
