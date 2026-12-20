@@ -92,7 +92,7 @@ def _tts_media_paths(content: str) -> tuple[list[str], bool]:
     ))
     voice = payload.get("voice_compatible") is True
     if "voice_compatible" not in payload:
-        voice = all(tagged.get(os.path.expanduser(path), False) for path in audio)
+        voice = all(tagged.get(path, tagged.get(os.path.expanduser(path), False)) for path in audio)
     return audio, bool(audio) and voice
 
 
