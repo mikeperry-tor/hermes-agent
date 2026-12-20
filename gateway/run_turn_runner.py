@@ -1459,7 +1459,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         the secondary guard — and the sole one when mid-run compression shrank the list."""
         from gateway.run_media_append import _collect_auto_append_media_tags, restore_missing_voice_directive
         messages = result.get("messages", [])
-        if "MEDIA:" in final_response:
+        if "media:" in final_response.lower():
             return restore_missing_voice_directive(
                 final_response, messages, history_offset=len(agent_history), history_media_paths=history_media_paths,
             )
