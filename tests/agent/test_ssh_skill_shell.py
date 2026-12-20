@@ -35,7 +35,7 @@ def test_managed_inline_shell_runs_over_ssh_and_maps_skill_dir(monkeypatch, tmp_
 
     monkeypatch.setattr("hermes_cli.main_resume_args.uses_managed_executor", lambda: True)
     monkeypatch.setattr("agent.ssh_context_references.reference_workspace",
-                        lambda _cwd=None: SimpleNamespace(backend=Backend(), grants=("/workspace",)))
+                        lambda _cwd=None: SimpleNamespace(backend=Backend(), grants=("/workspace",), sync_files=True))
     monkeypatch.setattr("terminal_backends.credential_files._skill_dir_roots",
                         lambda base: [(skills_root, f"{base}/skills")])
     monkeypatch.setattr(skill_preprocessing, "run_inline_shell",
@@ -169,3 +169,43 @@ def test_staged_skill_names_stay_inside_the_native_snapshot(monkeypatch, tmp_pat
     for invalid in (name, "C:demo", "demo:stream", "CON", "demo."):
         with pytest.raises(ValueError, match="Invalid executor skill"):
             ssh_project_skills._prepare_project_skill(workspace, remote / invalid, remote, "demo")
+
+
+def test_disabled_file_sync_keeps_profile_skills_local_but_allows_project_skills(monkeypatch, tmp_path):
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+
+    calls = []
+
+    class Backend:
+        def normalize(self, path):
+            return "/home/runner"
+
+        def inspect_projects(self, paths, allowed):
+            return {path: {"cwd": path} for path in paths}
+
+        def sync_skill_files(self):
+            calls.append("sync")
+
+        def run_skill_shell(self, command, cwd, timeout):
+            calls.append(cwd)
+            return {"returncode": 0, "output": "ok"}
+
+    monkeypatch.setattr("hermes_cli.main_resume_args.uses_managed_executor", lambda: True)
+    monkeypatch.setattr("agent.ssh_context_references.managed_project_access",
+                        lambda terminal: (("/workspace",), terminal))
+    monkeypatch.setattr("agent.ssh_context_references.managed_project_connection", lambda *_: Backend())
+    monkeypatch.setattr("terminal_backends.credential_files._skill_dir_roots",
+                        lambda base: [(tmp_path, f"{base}/skills")])
+    monkeypatch.setattr(ssh_project_skills, "project_skill_allows_shell", lambda path: True)
+    monkeypatch.setenv("TERMINAL_SSH_SYNC_FILES", "true")
+    token = set_terminal_scope({"TERMINAL_ENV": "ssh", "TERMINAL_SSH_SYNC_FILES": "false"})
+    try:
+        cfg = {"template_vars": True, "inline_shell": True}
+        render = skill_preprocessing.preprocess_skill_content
+        profile = render("dir=${HERMES_SKILL_DIR} !`pwd`", tmp_path / "demo", skills_cfg=cfg)
+        assert "inline-shell refused" in profile and "/home/runner" not in profile
+        project = Path("/workspace/demo")
+        assert render("!`pwd`", project, skills_cfg=cfg, executor_project=True) == "ok"
+        assert calls == [str(project)]
+    finally:
+        reset_terminal_scope(token)
