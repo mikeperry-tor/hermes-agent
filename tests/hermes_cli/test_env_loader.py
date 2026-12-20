@@ -854,7 +854,7 @@ def test_a_name_kept_live_takes_the_live_expansion_and_later_lines_see_it(tmp_pa
                                "PIN_EREF=${PIN_GENV}|${PIN_GONE:-unset}\nPIN_GSET=/file\nPIN_GSREF=${PIN_GSET}\n",
                                encoding="utf-8")
     (managed / ".env").write_text("PIN_G3=${PIN_G2}/g3\nPIN_MREF=${PIN_G3}|${PIN_BASE}\n", encoding="utf-8")
-    monkeypatch.setattr(managed_scope, "get_managed_dir", lambda: managed)
+    monkeypatch.setattr(managed_scope, "get_managed_dir", lambda **_kwargs: managed)
 
     live = env_loader.resolve_home_dotenv(home, process_home=True)
     frozen = {"PIN_BASE": "/frozen", "PIN_GENV": "/frozen-genv", "PIN_GONE": "/frozen-gone"}
@@ -874,7 +874,7 @@ def test_a_home_resolved_with_names_kept_live_reads_itself_as_hermes_home(tmp_pa
     from hermes_cli import env_loader, managed_scope
 
     monkeypatch.setattr(env_loader, "_DOTENV_PUBLISHED", {})
-    monkeypatch.setattr(managed_scope, "get_managed_dir", lambda: None)
+    monkeypatch.setattr(managed_scope, "get_managed_dir", lambda **_kwargs: None)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "mirrored-profile"))
