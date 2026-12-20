@@ -193,3 +193,21 @@ def test_translating_one_path_looks_up_only_the_folder_that_holds_it(tmp_path, m
             looked.clear()
             assert credential_files.map_cache_path_to_container(str(home / path)) == f"/root/.hermes/{shown}"
             assert len(looked) == 1
+
+
+def test_ssh_sync_disabled_keeps_proactive_results_and_allows_compaction(tmp_path, monkeypatch):
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from tools.results import archive_pruned_originals
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_SSH_SYNC_FILES", "true")
+    token = set_terminal_scope({"TERMINAL_ENV": "ssh", "TERMINAL_SSH_SYNC_FILES": "false"})
+    original = [{"role": "tool", "content": _BODY}]
+    shortened = [{"role": "tool", "content": "shorter"}]
+    try:
+        assert archive_pruned_originals(original, shortened, "s1") == (original, [], 1)
+        assert archive_compaction_drops(original, shortened, "s1") == (shortened, [], 0)
+        pruned = tmp_path / "cache" / "pruned"
+        assert not pruned.exists() or not any(pruned.iterdir())
+    finally:
+        reset_terminal_scope(token)
