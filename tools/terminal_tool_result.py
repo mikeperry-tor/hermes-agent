@@ -194,7 +194,7 @@ def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Opti
     return None
 
 
-def _redact_spill_file(path, total_chars, hide, after="") -> tuple[list[tuple[str, Any]], bool]:
+def _redact_spill_file(path, total_chars, hide, after="", *, ssh: bool = False) -> tuple[list[tuple[str, Any]], bool]:
     """``(result fields, whether the whole output holds no secret)``. The spill handle
     lets the model read the omitted middle instead of
     re-running. The collector wrote it raw; redact it with the same pass so no
@@ -216,7 +216,8 @@ def _redact_spill_file(path, total_chars, hide, after="") -> tuple[list[tuple[st
         with _quiet("spill unlink"):
             Path(path).unlink()
         return [], False
-    if not to_agent_visible_cache_path(path, host_spill=True):
+    # The collector writes raw output to a host-only directory outside SSH file sync.
+    if ssh or not to_agent_visible_cache_path(path, host_spill=True):
         return [("output_total_chars", total_chars), ("truncation_note",
                 "Output exceeded the capture window (head+tail shown). Full output unavailable in this sandbox.")], clean
     note = ("Output exceeded the capture window (head+tail shown). "
@@ -297,9 +298,11 @@ def finalize_foreground_result(
     hide = partial(redact_terminal_output, command=command)
     output = result.get("output", "")
     returncode = result.get("returncode", 0)
+    ssh = env_type == "ssh" or getattr(env, "_hermes_backend_name", None) == "ssh"
     # The capture window cut the raw output; what is left of a secret at a cut no longer looks like one.
-    spill_fields, no_secret = _redact_spill_file(result.get("full_output_path"), result.get("output_total_chars"), hide,
-                                                 result["cut"].after_spill if result.get("cut") else "")
+    spill_fields, no_secret = _redact_spill_file(
+        result.get("full_output_path"), result.get("output_total_chars"), hide,
+        result["cut"].after_spill if result.get("cut") else "", ssh=ssh)
     cut_length = 0
     if (cut := result.get("cut")) and not no_secret:
         output = cut.sealed(output, hide)
@@ -311,7 +314,6 @@ def finalize_foreground_result(
     failure_hint = _failure_hint(command, returncode, output, exit_note)
     # cwd echo when the command changed directory (gated on the observation
     # flag so an interrupted command can't echo another session's cwd).
-    ssh = env_type == "ssh" or getattr(env, "_hermes_backend_name", None) == "ssh"
     normalize_cwd = posixpath.normpath if ssh else os.path.realpath
     changed_cwd = None
     with _quiet("cwd comparison"):

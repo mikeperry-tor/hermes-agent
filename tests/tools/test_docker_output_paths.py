@@ -59,7 +59,7 @@ def test_foreground_overflow(backend, tmp_path, monkeypatch):
     assert 'start' in obj['output'] and 'end' in obj['output'] and obj['output_total_chars'] == len(output)
     path, = tmp_path.rglob('out-*.log')
     assert path.read_text() == output
-    if backend == 'session':
+    if backend in ('session', 'ssh'):
         assert 'full_output_path' not in obj and path.name not in str(obj)
         assert 'unavailable in this sandbox' in obj['truncation_note'] and 'read_file' not in obj['truncation_note']
     else:
