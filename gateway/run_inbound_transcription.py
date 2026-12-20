@@ -215,7 +215,8 @@ class GatewayInboundTranscriptionMixin:
 
         for path in uploads:
             if path not in audio_paths:
-                enriched_parts.append(f"[User sent audio: {self._agent_audio_path(path)}]")
+                location = self._agent_audio_path(path) or "unavailable in this sandbox"
+                enriched_parts.append(f"[User sent audio: {location}]")
         if enriched_parts:
             user_text = self._prepend_media_prefix("\n\n".join(enriched_parts), user_text)
         return user_text, successful_transcripts
