@@ -1858,3 +1858,10 @@ class TestPlatformLockTakeoverGovernance:
         assert adapter._acquire_platform_lock("discord-token", "tok", "Discord") is False
         assert len(takeover_calls) == 1
         assert adapter._platform_lock_takeover_attempted is True
+
+
+def test_mixed_case_tags_respect_stored_values_and_quoted_paths():
+    stored = '{"previous":"media:/tmp/old.png"}'
+    content = stored + '\nMedia:`/tmp/new image.png`'
+    assert BasePlatformAdapter.extract_media(content) == ([('/tmp/new image.png', False)], stored)
+    assert BasePlatformAdapter.strip_media_directives_for_display(content) == stored
