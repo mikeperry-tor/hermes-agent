@@ -635,13 +635,19 @@ Every `delegate_task` dispatch also creates one **append-only, human-readable lo
 <hermes_home>/cache/delegation/live/<delegation_id>/task-<n>.log
 ```
 
-The dispatch response includes the paths as `live_transcripts`, and the files are pre-created at dispatch time, so this works immediately:
+The dispatch response lists readable logs in `live_transcripts`. To follow a log on the Hermes host, run:
 
 ```bash
 tail -f ~/.hermes/cache/delegation/live/deleg_ab12cd34/task-0.log
 ```
 
-Each line is timestamped and shows the child's assistant text, thinking snippets, tool calls (`-> tool_name({args})`), tool results, and a final status marker. A `manifest.json` in the same directory describes the batch (goals, task count, per-task status). The logs persist after completion — they are a compact operational record alongside the summary (long lines are truncated and credentials redacted; the child's stored session holds the full text) — and directories older than 7 days are pruned automatically on new dispatches. Because they live under `cache/delegation`, they are also readable from remote terminal backends (Docker/Modal/SSH).
+Each line is timestamped and shows the child's assistant text, thinking snippets, tool calls (`-> tool_name({args})`), tool results, and a final status marker. A `manifest.json` in the same directory describes the batch (goals, task count, per-task status). The logs persist after completion — they are a compact operational record alongside the summary (long lines are truncated and credentials redacted; the child's stored session holds the full text) — and directories older than 7 days are pruned automatically on new dispatches. A missing log leaves its own task without a path and does not renumber the other tasks.
+
+The parent sees paths in its terminal backend. A persistent Docker container
+can read mounted logs. SSH file sync publishes copies under
+`~/.hermes/cache/delegation` when enabled. For a live view between syncs,
+use the Hermes host. Hermes retains logs for recovery even when the parent
+cannot read them.
 
 ## Depth Limit and Nested Orchestration
 
