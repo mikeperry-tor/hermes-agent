@@ -540,6 +540,19 @@ class TestToAgentVisiblePathPerBackend:
         from terminal_backends.credential_files import to_agent_visible_cache_path
         assert to_agent_visible_cache_path(staged) == "~/.hermes/attachments/drop.zip"
 
+    def test_ssh_sync_opt_out_hides_cache_in_current_scope(self, tmp_path, monkeypatch):
+        from terminal_backends.credential_files import to_agent_visible_cache_path
+        from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+
+        staged = self._staged(tmp_path, monkeypatch)
+        monkeypatch.setenv("TERMINAL_SSH_SYNC_FILES", "true")
+        scope = set_terminal_scope({"TERMINAL_ENV": "ssh", "TERMINAL_SSH_SYNC_FILES": "false"})
+        try:
+            assert to_agent_visible_cache_path(staged) is None
+            assert to_agent_visible_cache_path("/workspace/job.py") == "/workspace/job.py"
+        finally:
+            reset_terminal_scope(scope)
+
     @pytest.mark.parametrize("backend", ["local", ""])
     def test_untranslated_backends_keep_host_path(self, tmp_path, monkeypatch, backend):
         staged = self._staged(tmp_path, monkeypatch)
