@@ -44,6 +44,25 @@ describe('technicalTrace', () => {
     )
   })
 
+  it('keeps exact numbers when displaying stored JSON', () => {
+    const text = '{"id":9007199254740993,"quantity":1.0000000000000001,"ratio":1e400}'
+    const output = technicalTrace(undefined, text)
+
+    expect(output).toContain('9007199254740993')
+    expect(output).toContain('1.0000000000000001')
+    expect(output).toContain('1e400')
+    expect(technicalTrace(undefined, '[{},["a, b",[]]]')).toBe(
+      'Result:\n[\n  {},\n  [\n    "a, b",\n    []\n  ]\n]'
+    )
+  })
+
+  it('preserves numeric IDs inside wrappers', () => {
+    const text = 'start\n{"id":9007199254740993}\nend'
+    const tokens = technicalTraceTokens(undefined, text)
+
+    expect(tokens).toContainEqual({ kind: 'number', text: '9007199254740993' })
+  })
+
   it('leaves scalar strings untouched', () => {
     expect(technicalTrace(undefined, 'plain text')).toBe('Result:\nplain text')
     expect(technicalTrace(undefined, '"already quoted"')).toBe('Result:\n"already quoted"')
@@ -132,7 +151,7 @@ describe('technicalTraceTokens', () => {
       { kind: 'key', text: '"ok"' },
       { kind: 'boolean', text: 'false' },
       { kind: 'key', text: '"items"' },
-      { kind: 'number', text: '100' }
+      { kind: 'number', text: '1e2' }
     ])
   })
 
