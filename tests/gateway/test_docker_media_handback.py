@@ -224,3 +224,16 @@ async def test_reclaim_waits_for_open_but_not_for_copy(monkeypatch, tmp_path):
         out = await _extract("MEDIA:/workspace/test.txt", cleanup)
         assert Path(out.media_files[0][0]).read_bytes() == b"top-secret"
     contender.join(5)
+
+
+@pytest.mark.asyncio
+async def test_stored_media_does_not_reappear_as_a_bare_attachment(tmp_path):
+    report = tmp_path / "report.png"
+    report.write_bytes(b"stored")
+    stored = json.dumps({"previous": f"Media: {report}"})
+    with ExitStack() as cleanup:
+        result = await _extract(stored, cleanup)
+        assert not result.media_files and not result.local_files
+        assert result.text_content == stored
+    paths, text = BasePlatformAdapter.extract_local_files(f"{stored}\n{report}")
+    assert paths == [str(report)] and text == stored
