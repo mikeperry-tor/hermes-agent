@@ -431,6 +431,45 @@ class TestSpillover:
         assert spill_file.read_text(encoding="utf-8") == content
         assert str(spill_file) in result
 
+    @pytest.mark.parametrize("active", [False, True])
+    def test_ssh_sync_disabled_keeps_spill_on_host(self, monkeypatch, active):
+        from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+
+        monkeypatch.setenv("TERMINAL_SSH_SYNC_FILES", "true")
+        env = MagicMock() if active else None
+        if env is not None:
+            env.get_temp_dir.return_value = "/tmp"
+            env.execute.return_value = {"output": "", "returncode": 0}
+        content = "first line\n" + "x" * 60_000 + "last line"
+        token = set_terminal_scope({"TERMINAL_ENV": "ssh", "TERMINAL_SSH_SYNC_FILES": "false"})
+        try:
+            result = maybe_persist_tool_result(content, "terminal", "tc_ssh", env=env, threshold=30_000)
+        finally:
+            reset_terminal_scope(token)
+        assert (get_spillover_dir() / "tc_ssh.txt").read_text() == content
+        if env is not None:
+            env.execute.assert_not_called()
+            env._sync_manager.sync.assert_not_called()
+        assert "first line" in result and "last line" not in result
+        assert PERSISTED_OUTPUT_TAG not in result and "tc_ssh.txt" not in result
+
+    @pytest.mark.parametrize("sync", [True, False])
+    def test_scoped_ssh_sync_controls_transfer_even_when_host_write_fails(self, monkeypatch, sync):
+        from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+
+        monkeypatch.setenv("TERMINAL_SSH_SYNC_FILES", str(not sync))
+        monkeypatch.setattr("tools.results._write_to_spillover", lambda *args: None)
+        env = MagicMock()
+        env.get_temp_dir.return_value = "/tmp"
+        env.execute.return_value = {"output": "", "returncode": 0}
+        token = set_terminal_scope({"TERMINAL_ENV": "ssh", "TERMINAL_SSH_SYNC_FILES": str(sync)})
+        try:
+            result = maybe_persist_tool_result("x" * 60_000, "terminal", "tc_ssh", env=env, threshold=30_000)
+        finally:
+            reset_terminal_scope(token)
+        assert env.execute.called == sync
+        assert ("/tmp/hermes-results/tc_ssh.txt" in result) == sync
+
     def test_local_env_persists_to_spillover_not_sandbox(self):
         """LocalEnvironment routes host-side: no env.execute() shell-out."""
         from terminal_backends.local import LocalEnvironment
