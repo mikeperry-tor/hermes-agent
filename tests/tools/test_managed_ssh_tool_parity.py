@@ -68,14 +68,14 @@ def test_results_cold_session_spillover_and_tilde_probe(tmp_path, monkeypatch):
 
 
 def test_batch_live_transcripts_translate_for_ssh(tmp_path, monkeypatch):
-    from agent.subagents.batch import _visible_live_path
+    from agent.subagents.live_log import visible_transcript_path
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
     host_log = tmp_path / "cache" / "delegation" / "live" / "deleg_1" / "task-0.log"
     host_log.parent.mkdir(parents=True, exist_ok=True)
     host_log.write_text("log", encoding="utf-8")
-    assert _visible_live_path(str(host_log)) == "~/.hermes/cache/delegation/live/deleg_1/task-0.log"
+    assert visible_transcript_path(str(host_log)) == "~/.hermes/cache/delegation/live/deleg_1/task-0.log"
 
 
 def test_browser_exec_screenshot_in_tool_produced_media_paths_and_validated_delivery(tmp_path, monkeypatch):
