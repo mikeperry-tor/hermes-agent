@@ -73,7 +73,8 @@ def test_manual_job_completion(backend, monkeypatch):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('report content' * 300)
     monkeypatch.setattr(cronjob_tools, 'get_job', lambda job_id: {})
-    result = cronjob_tools._manual_run_completion({'success': True}, 'demo', 'Report', 'local', 0)
+    monkeypatch.setattr(cronjob_tools, 'latest_execution', lambda job_id: {'id': 'run-1'})
+    result = cronjob_tools._manual_run_completion({'success': True}, 'demo', 'Report', 'local', 0, 'run-1', path)
     summary = result['summary']
     assert 'report content' in summary and 'truncated' in summary
     if backend == 'session':
