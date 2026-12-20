@@ -1944,7 +1944,8 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         )
     if contexts:
         if any(mode in UNATTENDED_LLM_MODES for _, mode in contexts):
-            return unattended_smart_gate(sys.modules[__name__], _EXECUTE_CODE_GATE, f"execute_code <<'PY'\n{code}\nPY", description, pattern_key, [pattern_key], get_current_session_key())
+            script = code if isinstance(code, str) else code()
+            return unattended_smart_gate(sys.modules[__name__], gate_spec, f"{tool} <<'PY'\n{script}\nPY", description, pattern_key, [pattern_key], get_current_session_key())
         return _approved()
 
     # Only gateway/ask contexts get the one-shot whole-script approval. In an interactive CLI the script's terminal()

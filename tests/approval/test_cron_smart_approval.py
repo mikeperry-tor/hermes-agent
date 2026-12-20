@@ -214,3 +214,26 @@ def test_malformed_effective_policy_blocks_before_llm(cron, key):
     with patch("agent.auxiliary_client.call_llm", return_value=_response("APPROVE")) as llm:
         assert not gate.check_execute_code_guard("print(1)", "ssh")["approved"]
     llm.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["smart", "always_llm", "approve", "deny"])
+def test_cron_browser_script_is_built_only_for_review(cron, mode):
+    cron["cron_mode"] = mode
+    builds = []
+
+    def build_script():
+        builds.append("snapshot")
+        return "print(42)"
+
+    with patch.object(gate, "_smart_verdict", return_value="approve") as guardian:
+        result = gate.check_execute_code_guard(build_script, "local", tool="browser_exec")
+    assert result["approved"] is (mode != "deny")
+    if mode in {"smart", "always_llm"}:
+        assert builds == ["snapshot"]
+        guardian.assert_called_once()
+        command, _, key, keys, _ = guardian.call_args.args
+        assert command == "browser_exec <<'PY'\nprint(42)\nPY"
+        assert key == "browser_exec" and keys == [key]
+    else:
+        assert not builds
+        guardian.assert_not_called()
