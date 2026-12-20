@@ -270,7 +270,7 @@ function tokenizeJson(text: string): TechnicalToken[] {
 
 // Validate with the native parser, then indent the original tokens. Re-encoding
 // parsed numbers can round large IDs or turn an out-of-range value into null.
-function indentTechnicalJson(text: string): string | undefined {
+function indentTechnicalJson(text: string, limit: number): string | undefined {
   const trimmed = text.trim()
 
   if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
@@ -302,6 +302,9 @@ function indentTechnicalJson(text: string): string | undefined {
       output += ' '
     }
     output += token
+    if (output.length > limit) {
+      return trimmed
+    }
 
     if (token === '{' || token === '[') {
       depth += 1
@@ -313,9 +316,15 @@ function indentTechnicalJson(text: string): string | undefined {
   return output
 }
 
-function prettyTechnicalSegments(value: unknown): TechnicalSegment[] {
+function prettyTechnicalSegments(value: unknown, maxChars = MAX_TOOL_RENDER_CHARS): TechnicalSegment[] {
   if (typeof value === 'string') {
-    const formatted = indentTechnicalJson(value)
+    let remaining = Math.min(maxChars, MAX_TOOL_RENDER_CHARS)
+
+    if (value.length > remaining) {
+      return [{ kind: 'plain', text: value }]
+    }
+
+    const formatted = indentTechnicalJson(value, remaining)
 
     if (formatted !== undefined) {
       return [{ kind: 'json', text: formatted }]
@@ -334,8 +343,9 @@ function prettyTechnicalSegments(value: unknown): TechnicalSegment[] {
       }
 
       const line = lines[i]!
-      const json = indentTechnicalJson(line)
+      const json = line.length > remaining ? undefined : indentTechnicalJson(line, remaining)
 
+      remaining -= (json ?? line).length + 1
       segments.push(json === undefined ? { kind: 'plain', text: line } : { kind: 'json', text: json })
     }
 
@@ -353,7 +363,7 @@ function prettyTechnicalSegments(value: unknown): TechnicalSegment[] {
   }
 }
 
-function buildTechnicalSegments(args: unknown, result: unknown): TechnicalSegment[] {
+function buildTechnicalSegments(args: unknown, result: unknown, maxChars?: number): TechnicalSegment[] {
   const entries = [
     ['Arguments', args],
     ['Result', result]
@@ -370,7 +380,7 @@ function buildTechnicalSegments(args: unknown, result: unknown): TechnicalSegmen
 
     segments.push({ kind: 'label', text: `${label}:` })
     segments.push({ kind: 'plain', text: '\n' })
-    for (const segment of prettyTechnicalSegments(value)) {
+    for (const segment of prettyTechnicalSegments(value, maxChars)) {
       const previous = segments.at(-1)
 
       if (segment.kind === 'plain' && previous?.kind === 'plain') {
@@ -385,7 +395,7 @@ function buildTechnicalSegments(args: unknown, result: unknown): TechnicalSegmen
 }
 
 export function technicalTrace(args: unknown, result: unknown, maxChars?: number): string {
-  const text = buildTechnicalSegments(args, result)
+  const text = buildTechnicalSegments(args, result, maxChars)
     .map(segment => segment.text)
     .join('')
 
@@ -393,7 +403,7 @@ export function technicalTrace(args: unknown, result: unknown, maxChars?: number
 }
 
 export function technicalTraceTokens(args: unknown, result: unknown, maxChars?: number): TechnicalToken[] {
-  const segments = buildTechnicalSegments(args, result)
+  const segments = buildTechnicalSegments(args, result, maxChars)
   const fullText = segments.map(segment => segment.text).join('')
   const clamped = clampForDisplay(fullText, maxChars)
 
