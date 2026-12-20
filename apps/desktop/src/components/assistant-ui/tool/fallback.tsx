@@ -265,38 +265,57 @@ function tokenizeJson(text: string): TechnicalToken[] {
   return tokens
 }
 
-function prettyJsonLineSegment(line: string): TechnicalSegment {
-  const trimmed = line.trim()
+// Validate with the native parser, then indent the original tokens. Re-encoding
+// parsed numbers can round large IDs or turn an out-of-range value into null.
+function indentTechnicalJson(text: string): string | undefined {
+  const trimmed = text.trim()
 
   if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-    return { kind: 'plain', text: line }
+    return undefined
   }
 
   try {
-    const parsed = JSON.parse(trimmed)
-
-    return parsed && typeof parsed === 'object'
-      ? { kind: 'json', text: JSON.stringify(parsed, null, 2) }
-      : { kind: 'plain', text: line }
+    JSON.parse(trimmed)
   } catch {
-    return { kind: 'plain', text: line }
+    return undefined
   }
+
+  let output = ''
+  let depth = 0
+  let previous = ''
+
+  for (const match of trimmed.matchAll(/"(?:\\.|[^"\\])*"|[{}[\],:]|[^{}[\],:\s"]+/g)) {
+    const token = match[0]
+    const opening = previous === '{' || previous === '['
+    const closing = token === '}' || token === ']'
+
+    if (closing) {
+      depth -= 1
+    }
+
+    if (previous === ',' || opening !== closing) {
+      output += '\n' + '  '.repeat(depth)
+    } else if (previous === ':') {
+      output += ' '
+    }
+    output += token
+
+    if (token === '{' || token === '[') {
+      depth += 1
+    }
+
+    previous = token
+  }
+
+  return output
 }
 
 function prettyTechnicalSegments(value: unknown): TechnicalSegment[] {
   if (typeof value === 'string') {
-    const trimmed = value.trim()
+    const formatted = indentTechnicalJson(value)
 
-    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-      try {
-        const parsed = JSON.parse(value)
-
-        return parsed && typeof parsed === 'object'
-          ? [{ kind: 'json', text: JSON.stringify(parsed, null, 2) }]
-          : [{ kind: 'plain', text: value }]
-      } catch {
-        // Fall through to per-line JSON formatting for multi-block or NDJSON results.
-      }
+    if (formatted !== undefined) {
+      return [{ kind: 'json', text: formatted }]
     }
 
     if (!value.includes('\n')) {
@@ -311,7 +330,10 @@ function prettyTechnicalSegments(value: unknown): TechnicalSegment[] {
         segments.push({ kind: 'plain', text: '\n' })
       }
 
-      segments.push(prettyJsonLineSegment(lines[i]!))
+      const line = lines[i]!
+      const json = indentTechnicalJson(line)
+
+      segments.push(json === undefined ? { kind: 'plain', text: line } : { kind: 'json', text: json })
     }
 
     return segments
