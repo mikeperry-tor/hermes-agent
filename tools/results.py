@@ -531,6 +531,7 @@ def _archive_backend() -> str | None:
     backend (nothing says it mounts the folder), a hosted scope (its own sandbox, no host cache), or an
     unresolvable policy (refusal scope). Decided on the backend: the prune holds no environment to probe."""
     from terminal_backends.hosted_scope import hosted_scope
+    from terminal_backends.config import _tenv_bool  # health: allow PLC0415 -- terminal backends import tools.results
     from terminal_backends.terminal_scope import TerminalPolicyUnavailable, terminal_env
     from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- terminal backends import tools.results
 
@@ -540,6 +541,8 @@ def _archive_backend() -> str | None:
         if _docker_session_isolation_enabled():
             return None
         backend = terminal_env("TERMINAL_ENV", "local").strip().lower() or "local"
+        if backend == "ssh" and not _tenv_bool("TERMINAL_SSH_SYNC_FILES", "true"):
+            return None
     except TerminalPolicyUnavailable:
         return None
     return backend if backend == "local" or backend in _ARCHIVE_PUBLISHING_BACKENDS else None
