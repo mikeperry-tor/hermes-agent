@@ -71,7 +71,7 @@ def test_cache_hint_follows_launch(launch, kind, folder):
     root = f"/root/.hermes/{folder}"
     assert (f"{path.parent}:{root}:ro" in args) is persistent
     if persistent:
-        assert (raw if kind in {"inline", "placeholder"} else f"{root}/{path.name}") in message
+        assert (raw if kind == "inline" else f"{root}/{path.name}") in message
     else:
         assert raw not in message and root not in message
         assert not any(hint in message for hint in ("Use read_file", "Read the cached file", "extract the document", "saved at:"))
