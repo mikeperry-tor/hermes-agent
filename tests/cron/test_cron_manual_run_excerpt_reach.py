@@ -168,3 +168,22 @@ def test_a_report_whose_delivery_answer_was_lost_is_not_echoed(monkeypatch, lost
          patch("tools.cronjob_tools._latest_job_output_excerpt", return_value="THE REPORT"):
         summary = _manual_run_completion({"success": True}, "j1", "nightly", deliver, 0.0, "run1")["summary"]
     assert "THE REPORT" not in summary
+
+
+def test_local_completion_only_quotes_its_own_saved_run(monkeypatch):
+    from cron import executions, jobs, scheduler
+
+    job = jobs.create_job(prompt="report", schedule="every 1h", deliver="local")
+    monkeypatch.setattr(scheduler, "run_job", lambda *a, **kw: (True, "FIRST REPORT", "FIRST REPORT", None))
+    assert scheduler.run_one_job(job)
+
+    def summary(execution_id, success=True):
+        return _manual_run_completion({"success": success}, job["id"], "nightly", "local", 0.0,
+                                      execution_id)["summary"]
+
+    assert "FIRST REPORT" in summary(job["execution_id"])
+    assert "JOB OUTPUT" not in summary(None)
+    next_run = executions.create_execution(job["id"], source="manual")
+    assert "JOB OUTPUT" not in summary(next_run["id"], success=False)
+    jobs.save_job_output(job["id"], "NEWER REPORT")
+    assert "JOB OUTPUT" not in summary(job["execution_id"])
