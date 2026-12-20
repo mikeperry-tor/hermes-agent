@@ -60,3 +60,29 @@ def test_mcp_instructions_part_respects_per_server_and_total_caps() -> None:
     assert part is not None
     assert len(part) <= system_prompt._MCP_INSTRUCTIONS_TOTAL_CHARS
     assert "... [truncated]" in part
+
+
+def test_editor_inherits_only_its_serving_profiles_instructions() -> None:
+    from tools.registry import registry, session_tool_scope
+
+    store = get_runtime_store()
+    profile = _mcp_registry_scope()
+    editor = "editor-session-test"
+    owners = {"books": profile, "editor": editor, "hidden": "unrelated-profile"}
+    names = {f"mcp__{server}__lookup" for server in owners}
+    servers = {
+        mcp_manager._server_key(server, scope, current=False):
+            SimpleNamespace(session=object(), initialize_result=SimpleNamespace(instructions=server))
+        for server, scope in owners.items()
+    }
+    with patch.dict(store.servers, servers):
+        for server, scope in owners.items():
+            registry.register(name=f"mcp__{server}__lookup", toolset=f"mcp-{server}",
+                              schema={}, handler=lambda: None, scope=scope)
+        try:
+            with session_tool_scope(editor):
+                assert mcp_manager.get_mcp_server_instructions(names) == [("books", "books"), ("editor", "editor")]
+                assert not mcp_manager.get_mcp_server_instructions(names, scope="different-editor")
+        finally:
+            for server, scope in owners.items():
+                registry.deregister(f"mcp__{server}__lookup", scope=scope)
