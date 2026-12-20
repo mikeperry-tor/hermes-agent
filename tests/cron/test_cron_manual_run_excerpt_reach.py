@@ -41,7 +41,7 @@ def test_manual_run_waits_for_its_own_failed_delivery_before_echoing(monkeypatch
 
     def summary():
         return _manual_run_completion({"success": True}, job["id"], "nightly", deliver, 0.0,
-                                      job["execution_id"])["summary"]
+                                      job["execution_id"], job.get("_saved_report"))["summary"]
 
     pending = summary()
     assert "THE REPORT" not in pending
@@ -53,6 +53,25 @@ def test_manual_run_waits_for_its_own_failed_delivery_before_echoing(monkeypatch
     executions.create_execution(job["id"], source="manual")
     jobs.save_job_output(job["id"], "NEWER REPORT")
     assert "JOB OUTPUT" not in summary()
+
+
+def test_manual_run_resolves_report_from_execution_ledger_without_in_memory_path(monkeypatch):
+    from cron import executions, jobs, scheduler
+
+    job = jobs.create_job(prompt="report", schedule="every 1h", deliver="local")
+    assert job is not None
+    monkeypatch.setattr(scheduler, "run_job", lambda *a, **kw: (True, "LEDGER REPORT", "LEDGER REPORT", None))
+    assert scheduler.run_one_job(job)
+
+    # External-worker runs finish in a child process and do not populate claimed_job["_saved_report"].
+    summary = _manual_run_completion({"success": True}, job["id"], "nightly", "local", 0.0,
+                                     job["execution_id"], None)["summary"]
+    assert "LEDGER REPORT" in summary
+    executions.create_execution(job["id"], source="manual")
+    jobs.save_job_output(job["id"], "NEWER REPORT")
+    stale = _manual_run_completion({"success": True}, job["id"], "nightly", "local", 0.0,
+                                   job["execution_id"], None)["summary"]
+    assert "JOB OUTPUT" not in stale
 
 
 def _run_and_complete(deliver):
@@ -168,3 +187,25 @@ def test_a_report_whose_delivery_answer_was_lost_is_not_echoed(monkeypatch, lost
          patch("tools.cronjob_tools._latest_job_output_excerpt", return_value="THE REPORT"):
         summary = _manual_run_completion({"success": True}, "j1", "nightly", deliver, 0.0, "run1")["summary"]
     assert "THE REPORT" not in summary
+
+
+def test_local_completion_only_quotes_its_own_saved_run(monkeypatch):
+    from cron import executions, jobs, scheduler
+
+    job = jobs.create_job(prompt="report", schedule="every 1h", deliver="local")
+    monkeypatch.setattr(scheduler, "run_job", lambda *a, **kw: (True, "FIRST REPORT", "FIRST REPORT", None))
+    assert scheduler.run_one_job(job)
+
+    def summary(execution_id, success=True):
+        return _manual_run_completion({"success": success}, job["id"], "nightly", "local", 0.0,
+                                      execution_id, job.get("_saved_report"))["summary"]
+
+    # An older report can sort last after a clock or timezone change.
+    other = jobs.get_cron_output_dir() / job["id"] / "2099-11-01_01-50-00.md"
+    other.write_text("EARLIER REPORT")
+    assert "FIRST REPORT" in summary(job["execution_id"])
+    assert "JOB OUTPUT" not in summary(None)
+    next_run = executions.create_execution(job["id"], source="manual")
+    assert "JOB OUTPUT" not in summary(next_run["id"], success=False)
+    jobs.save_job_output(job["id"], "NEWER REPORT")
+    assert "JOB OUTPUT" not in summary(job["execution_id"])

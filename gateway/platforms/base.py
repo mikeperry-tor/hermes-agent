@@ -3125,25 +3125,25 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             r'(?<![/:\w.])(?:~/|/|[A-Za-z]:[/\\])(?:[\w.\-]+[/\\])*[\w.\-]+\.(?:' + ext_part + r')\b',
             re.IGNORECASE)
         code_spans = _code_spans(content)
-        unique: dict = {}  # expanded_path -> raw_match_text, deduped in discovery order
+        unique: dict = {}
+        spans = []
         managed = _managed_media_delivery()
         if managed and resolve is None:
             return [], content
-        for match in path_re.finditer(content):
+        for match in path_re.finditer(BasePlatformAdapter._mask_json_string_media(content)):
             if any(s <= match.start() < e for s, e in code_spans):
                 continue
             raw = match.group(0)
             expanded = resolve(raw) if (managed and resolve is not None) else os.path.expanduser(raw)
             if expanded and (managed or os.path.isfile(expanded)):
-                unique.setdefault(expanded, raw)
+                unique[expanded] = None
+                spans.append(match.span())
             else:
                 # Most common reason a promised file never arrives — log the gap.
                 logger.info("Skipping bare file path in reply (no file on disk): %s", _log_safe_path(raw))
         if not unique:
             return [], content
-        cleaned = content
-        for raw in unique.values():
-            cleaned = cleaned.replace(raw, '')
+        cleaned = _delete_spans(content, spans)
         return list(unique), re.sub(r'\n{3,}', '\n\n', cleaned).strip()
 
     async def _keep_typing(self, chat_id: str, interval: float = 2.0, metadata=None,

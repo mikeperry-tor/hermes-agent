@@ -453,6 +453,10 @@ Voice mode setting is persisted across gateway restarts.
 
 ### Platform Delivery
 
+When the model omits media tags, the gateway attaches the audio files from a
+successful `text_to_speech` result in order. It ignores paths in errors and
+skips clips that it already delivered in earlier turns.
+
 | Platform | Format | Notes |
 |----------|--------|-------|
 | **Telegram** | Voice bubble (Opus/OGG) | Plays inline in chat. ffmpeg converts MP3 → Opus if needed |

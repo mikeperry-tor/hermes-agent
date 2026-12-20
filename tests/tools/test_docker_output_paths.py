@@ -79,7 +79,7 @@ def test_manual_job_completion(backend, monkeypatch, deliver):
         'last_delivery_reached_none_execution_id': 'run-1',
     })
     monkeypatch.setattr(cronjob_tools, 'latest_execution', lambda job_id: {'id': 'run-1'})
-    result = cronjob_tools._manual_run_completion({'success': True}, 'demo', 'Report', deliver, 0, 'run-1')
+    result = cronjob_tools._manual_run_completion({'success': True}, 'demo', 'Report', deliver, 0, 'run-1', path)
     summary = result['summary']
     assert 'report content' in summary and 'truncated' in summary
     if backend in ('session', 'ssh'):

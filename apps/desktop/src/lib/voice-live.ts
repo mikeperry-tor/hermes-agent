@@ -518,10 +518,8 @@ async function waitForIceGathering(connection: RTCPeerConnection): Promise<void>
 
 export class VoiceLiveSession implements VoiceLiveTransport {
   readonly audio: HTMLAudioElement
-  /** Whose (connection, profile) this session dials; null → the active scope.
-   *  A Bot chat runs its GPT-Live session on the Bot's own profile, so the
-   *  voice configured there is the voice that answers. */
-  private readonly owner: null | OwnerScope
+  /** Session creation and release use the same owner, even across a gateway switch. */
+  private readonly owner: ResolvedOwner
   private readonly handlers: VoiceLiveHandlers
   private peer: null | RTCPeerConnection = null
   private events: null | RTCDataChannel = null
@@ -579,16 +577,13 @@ export class VoiceLiveSession implements VoiceLiveTransport {
    *  session answer; `handleStarted` replaces `sessionId` with the vendor's own id). Cleared once
    *  the release is asked for, so it is asked for once. */
   private releaseId: null | string = null
-  /** Where the session was created (connection + profile, resolved once), so the release reaches
-   *  that backend profile even if the app switched gateways or profiles before the call tore down. */
-  private releaseOwner: null | ResolvedOwner = null
   /** The delegation currently being answered by Hermes; late results for an
    *  older id are dropped by the conversation hook. */
   activeDelegationId: null | string = null
 
   constructor(handlers: VoiceLiveHandlers, owner: null | OwnerScope = null) {
     this.handlers = handlers
-    this.owner = owner
+    this.owner = resolveOwnerNow(owner ?? undefined)
     this.utterances = new LiveUtteranceHold({
       activeDelegationId: () => this.activeDelegationId,
       asideExpired: () => this.commentary.clear(),
@@ -719,10 +714,6 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       throw new Error('Missing local SDP offer')
     }
 
-    // Resolved once, ambient connection included: the create and the release must reach the same
-    // backend profile even when the user switches gateways mid-call.
-    const requestOwner = resolveOwnerNow(this.owner ?? undefined)
-
     const response = await hermesApiAs<{
       auth_fallback?: unknown
       greeting?: string
@@ -731,7 +722,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       release_id?: string
       session?: { id: string }
       transport?: { sdp: string; type: string }
-    }>(requestOwner, {
+    }>(this.owner, {
       body: { engine: 'gpt-live', history, sdp },
       method: 'POST',
       path: '/api/audio/voice-live/session',
@@ -743,7 +734,6 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     // A session the backend opened on Nous credits is billed until it is released, also when
     // the hangup landed during the request.
     this.releaseId = typeof response?.release_id === 'string' && response.release_id ? response.release_id : null
-    this.releaseOwner = requestOwner
 
     if (this.finalized) {
       this.release()
@@ -1099,7 +1089,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.releaseId = null
-    void hermesApiAs(this.releaseOwner ?? resolveOwnerNow(), {
+    void hermesApiAs(this.owner, {
       body: { engine: 'gpt-live', release_id: releaseId },
       method: 'POST',
       path: '/api/audio/voice-live/release',

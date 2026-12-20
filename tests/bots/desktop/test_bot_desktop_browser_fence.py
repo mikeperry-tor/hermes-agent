@@ -167,3 +167,17 @@ def test_unreadable_lease_blocks_delayed_dispatch_before_first_takeover():
         pytest.fail("command dispatched after the lease became unreadable")
 
     assert run_fenced_dispatch(prepare)["code"] == "human_has_control"
+
+
+def test_unreadable_lease_discards_result_even_before_first_takeover():
+    from browser.session import run_fenced
+
+    def corrupt():
+        path = lease._path(None)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{")
+        return {"success": True, "output": "private"}
+
+    result = run_fenced({"features": {"local": True}}, corrupt)
+    assert result.get("code") == "human_has_control"
+    assert "output" not in result
