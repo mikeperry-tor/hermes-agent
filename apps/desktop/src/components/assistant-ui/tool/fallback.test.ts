@@ -63,6 +63,28 @@ describe('technicalTrace', () => {
     expect(tokens).toContainEqual({ kind: 'number', text: '9007199254740993' })
   })
 
+  it('displays the original prefix of oversized JSON without reformatting it', () => {
+    const text = '{"data":"' + 'x'.repeat(100_000) + '"}'
+    const output = technicalTrace(undefined, text)
+
+    expect(output.startsWith('Result:\n{"data":"')).toBe(true)
+    expect(output).toContain('more characters truncated')
+  })
+
+  it('keeps compact JSON when indentation exceeds the display budget', () => {
+    const nested = '['.repeat(50) + ']'.repeat(50)
+
+    expect(technicalTrace(undefined, nested, 120)).toBe('Result:\n' + nested)
+  })
+
+  it('skips line formatting on oversized multiline traces', () => {
+    const multiline = 'start\n{"a":1}\n' + '\n'.repeat(100_000)
+    const displayed = technicalTraceTokens(undefined, multiline).map(token => token.text).join('')
+
+    expect(displayed.startsWith('Result:\nstart\n{"a":1}\n')).toBe(true)
+    expect(displayed).toBe(technicalTrace(undefined, multiline))
+  })
+
   it('leaves scalar strings untouched', () => {
     expect(technicalTrace(undefined, 'plain text')).toBe('Result:\nplain text')
     expect(technicalTrace(undefined, '"already quoted"')).toBe('Result:\n"already quoted"')
