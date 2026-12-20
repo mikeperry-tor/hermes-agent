@@ -2206,6 +2206,10 @@ class _CronRunScope:
         self._cron_session_token = None
         self._non_dispatcher_token = None
         self._spend_token = None
+        self._approval_session_token = None
+        self._cron_job_context_token = None
+        self._raw_job_name = str(job.get("name") or "")
+        self._raw_job_prompt = str(job.get("prompt") or "")
 
     def enter(self) -> None:
         if self._executor_terminal is not None:
@@ -2219,9 +2223,16 @@ class _CronRunScope:
         # ContextVar, NOT an os.environ clear (env is shared with the worker heartbeat and
         # concurrent jobs); copy_context() carries it into the agent thread.
         self._non_dispatcher_token = enter_non_dispatcher_owned_context()
-        # Each run is its own MCP spend "chat" (its approval session key is "" for every job).
+        # Each run has its own MCP spending scope.
         from tools.mcp.policy import bind_run
         self._spend_token = bind_run(self.task_id)
+        # Bind a per-run approval session key (for denial-breaker isolation) and the raw
+        # operator-authored job prompt (never the assembled prompt with prerun/monitor output).
+        from approval.context import set_cron_job_context, set_current_session_key
+        self._approval_session_token = set_current_session_key(self.task_id)
+        self._cron_job_context_token = set_cron_job_context(
+            name=self._raw_job_name, prompt=self._raw_job_prompt,
+        )
 
     def exit(self) -> None:
         from gateway.session_context import clear_session_vars
@@ -2239,6 +2250,14 @@ class _CronRunScope:
         if self._spend_token is not None:
             from tools.mcp.policy import unbind_run
             unbind_run(self._spend_token)
+        if self._cron_job_context_token is not None:
+            from approval.context import reset_cron_job_context
+            reset_cron_job_context(self._cron_job_context_token)
+        if self._approval_session_token is not None:
+            from approval.context import reset_current_session_key
+            from approval.gate import _reset_denials
+            reset_current_session_key(self._approval_session_token)
+            _reset_denials(self.task_id)
         for name in _CRON_DELIVERY_VARS:
             self._var_map[name].set("")
 
