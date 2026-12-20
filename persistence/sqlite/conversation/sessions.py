@@ -55,7 +55,7 @@ from ._store.sessions import (
     session_count_by_source, session_count_ge, session_lifecycle_statuses, session_unread, set_session_archived,
     set_session_hidden, set_session_pinned, set_session_read, set_session_yolo, touch_session_activity,
     unarchive_recoverable_session, update_session_cwd, update_session_meta, update_session_model,
-    update_session_runtime_lock, update_session_tool_names, update_system_prompt,
+    update_session_runtime_lock, update_session_tool_names, write_system_prompt,
 )
 from ._store.telegram import list_unlinked_telegram_sessions_for_user
 from ._store.titles import (
@@ -613,10 +613,13 @@ class SQLiteSessionRepository:
         with refusals(holder, session_id):
             set_session_yolo(holder, session_id, enabled)
 
-    def update_system_prompt(self, session_id: SessionId, system_prompt: Optional[str]) -> None:
+    def update_system_prompt(self, session_id: SessionId, system_prompt: Optional[str], *,
+                             managed_tools: list[str] | str | None = None) -> None:
         holder = self._store.holder()
         with refusals(holder, session_id):
-            update_system_prompt(holder, session_id, system_prompt)
+            holder._execute_write(lambda conn: write_system_prompt(
+                holder, conn, session_id, system_prompt, managed_tools=managed_tools,
+            ))
 
     def request_prompt_refresh(self, session_id: Optional[SessionId] = None) -> int:
         holder = self._store.holder()
