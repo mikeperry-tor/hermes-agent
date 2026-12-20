@@ -145,6 +145,11 @@ The dashboard project picker's **New folder** creates one folder on the
 active profile's executor under an existing directory in those roots.
 Choose a parent without symlink components.
 
+For executor attachments, write a relative filename directly after the
+tag (`MEDIA:report.pdf`) or use an explicit path (`MEDIA: ./report.pdf`).
+A word after a space in prose such as "social media: news" stays text.
+Hermes keeps spaced backup filenames intact without checking gateway files.
+
 With `terminal.ssh_sync_files: false`, Hermes keeps profile skills off the
 executor and refuses their inline shell commands. Project skills already on
 the executor still use their project directories.
