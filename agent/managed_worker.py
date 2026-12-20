@@ -563,7 +563,7 @@ def execute(frame, channel, controls_in=None):
     try:
         with contextlib.ExitStack() as stack:
             if refusal := _enter_turn_policy(stack, _worker_policy_scope(frame, policy, policy_scope), policy):
-                _finish_turn(channel, controls, store, refusal)
+                _finish_turn(channel, controls, store, refusal, detachable=detachable)
                 return
             # The owner holds this chat's miss ledger between workers; asked, this turn continues it.
             from agent.prompt_cache_lifecycle.miss import export_state as export_cache_miss, restore_state
@@ -682,7 +682,7 @@ def _enter_turn_policy(stack, scope, policy):
     return None
 
 
-def _finish_turn(channel, controls, store, result, *, detachable=False):
+def _finish_turn(channel, controls, store, result, *, detachable):
     channel.send('result', result=result_frame(result))
     if not _await_finish(controls, channel):
         raise ValueError('managed_finish_timeout')
