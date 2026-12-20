@@ -3113,8 +3113,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             r'(?<![/:\w.])(?:~/|/|[A-Za-z]:[/\\])(?:[\w.\-]+[/\\])*[\w.\-]+\.(?:' + ext_part + r')\b',
             re.IGNORECASE)
         code_spans = _code_spans(content)
-        unique: dict = {}  # expanded_path -> raw_match_text, deduped in discovery order
-        for match in path_re.finditer(content):
+        unique: dict = {}
+        spans = []
+        for match in path_re.finditer(BasePlatformAdapter._mask_json_string_media(content)):
             if any(s <= match.start() < e for s, e in code_spans):
                 continue
             raw = match.group(0)
@@ -3126,11 +3127,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 logger.warning("Not attaching credential path named in reply: %s", _log_safe_path(raw))
             else:
                 unique.setdefault(expanded, raw)
+                spans.append(match.span())
         if not unique:
             return [], content
-        cleaned = content
-        for raw in unique.values():
-            cleaned = cleaned.replace(raw, '')
+        cleaned = _delete_spans(content, spans)
         return list(unique), re.sub(r'\n{3,}', '\n\n', cleaned).strip()
 
     async def _keep_typing(self, chat_id: str, interval: float = 2.0, metadata=None,
