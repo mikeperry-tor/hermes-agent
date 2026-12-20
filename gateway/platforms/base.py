@@ -1248,7 +1248,7 @@ def _path_lacks_deliverable_extension(path: str) -> bool:
 
 
 def _has_media_directives(text: str) -> bool:
-    return "MEDIA:" in text or "[[audio_as_voice]]" in text or "[[as_document]]" in text
+    return "media:" in text.lower() or "[[audio_as_voice]]" in text or "[[as_document]]" in text
 
 
 # A provider can leak its exact end-of-sequence control token glued to the last MEDIA path
@@ -1280,6 +1280,14 @@ def _mask_media_scan_text(text: str) -> str:
     return masked
 
 
+def has_media_selection(text: str) -> bool:
+    """An explicit path takes precedence over automatic attachments, even if validation fails."""
+    if "media:" not in text.lower():
+        return False
+    masked = _mask_media_scan_text(text)
+    return bool(MEDIA_EXTENSIONLESS_TAG_RE.search(masked) or _real_media_tag_spans(masked))
+
+
 def _deliverable_tag_spans(text: str) -> list:
     """Spans to delete from ``text``: its deliverable MEDIA tags (located on the masked copy)
     plus a terminal ``<|eos|>`` sentinel, which is a control token and never user content."""
@@ -1308,7 +1316,7 @@ def _media_tag_matches(masked: str):
 def _extensionless_media_matches(masked: str):
     """Yield ``(match, safe_path, end_offset)`` for every extension-less / unknown-extension MEDIA tag in
     ``masked`` that validates, skipping one inside a REAL known-extension file's tag (spaced path, #78383)."""
-    known = [m.span() for m in _media_tag_matches(masked) if "MEDIA:" not in m.group("path")
+    known = [m.span() for m in _media_tag_matches(masked) if "media:" not in m.group("path").lower()
              and _existing_regular_file(_normalize_media_tag_path(m.group("path")))]
     for match in MEDIA_EXTENSIONLESS_TAG_RE.finditer(masked):
         path = _normalize_media_tag_path(match.group("path"))
@@ -3041,7 +3049,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         spans: list = [m.span() for m in _FENCED_CODE_RE.finditer(content)]
         for m in _INLINE_CODE_RE.finditer(content):
             start = m.start()
-            if re.search(r'MEDIA:\s*$', content[max(0, start - 20):start]):
+            if re.search(r'MEDIA:\s*$', content[max(0, start - 20):start], re.IGNORECASE):
                 continue  # This is a MEDIA path quote, not inline code
             # A whole tag in inline code (`MEDIA:/path.csv`) is a real directive (models format
             # paths as code): deliver IF it validates; non-existent examples stay masked.
@@ -3057,23 +3065,18 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     @staticmethod
     def _mask_json_string_media(content: str) -> str:
-        """Blank ``MEDIA:<bare-path>`` tags inside JSON string *values* (stored tool-result text
-        like ``{"result": "MEDIA:/x/stale.png"}``) so they are never re-delivered. Only
-        value-context strings (``:,{[`` before the ``"``) and bare paths (``/``, ``~/``, ``X:\\``)
-        count; ``MEDIA:"..."`` quoted tags and line-start/prose tags are untouched. Offsets
-        preserved.
+        """Keep tags in stored JSON string values out of delivery and display cleanup.
 
-        Here the ``MEDIA:`` is part of stored text, not an outbound directive, but the bare-path branch of
-        ``MEDIA_TAG_CLEANUP_RE`` would still match it and re-deliver a stale file. (Regression report
-        #34375.)
+        Mask the whole value so a relative path or quoted tag inside it cannot become an
+        attachment. Ordinary MEDIA:"..." tags outside JSON remain scannable.
         """
-        if '"' not in content or "MEDIA:" not in content:
+        if '"' not in content or "media:" not in content.lower():
             return content
         # Value-context string: quote preceded by : , { or [; escape-aware body to the closing
         # quote.
         spans = [
             m.span(1) for m in re.finditer(r'(?<=[:,{\[])\s*"((?:[^"\\\n]|\\.)*)"', content)
-            if re.search(r'MEDIA:\s*(?:~/|/|[A-Za-z]:[/\\])', m.group(1))]
+            if "media:" in m.group(1).lower()]
         return _blank_spans(content, spans)
 
     @staticmethod

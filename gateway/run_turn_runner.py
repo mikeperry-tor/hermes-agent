@@ -1457,9 +1457,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         extract_media() delivers each file once. Scoped to THIS turn (slice at len(agent_history)) so
         a stale MEDIA: path from an earlier turn never rides a later reply; the history-path dedup is
         the secondary guard — and the sole one when mid-run compression shrank the list."""
+        from gateway.platforms.base import has_media_selection
         from gateway.run_media_append import _collect_auto_append_media_tags, restore_missing_voice_directive
         messages = result.get("messages", [])
-        if "media:" in final_response.lower():
+        if has_media_selection(final_response):
             return restore_missing_voice_directive(
                 final_response, messages, history_offset=len(agent_history), history_media_paths=history_media_paths,
             )

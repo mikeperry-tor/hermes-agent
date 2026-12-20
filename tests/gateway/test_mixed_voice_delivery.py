@@ -57,3 +57,19 @@ def test_mixed_case_history_suppresses_repeated_speech():
         "Done", {"messages": history + _speech("a", "/tmp/note.ogg", True)}, history, paths,
     )
     assert output == "Done"
+
+
+@pytest.mark.parametrize("reply", ["Related media:", "Platforms on social media: Twitter, Mastodon"])
+def test_prose_does_not_choose_attachments(reply):
+    output = object.__new__(TurnRunner)._append_auto_media_tags(
+        reply, {"messages": _speech("a", "/tmp/note.ogg", True)}, [], set(),
+    )
+    assert BasePlatformAdapter.extract_media(output)[0] == [("/tmp/note.ogg", True)]
+
+
+def test_invalid_path_does_not_substitute_another_attachment():
+    reply = "media:/missing/unknown.ext"
+    output = object.__new__(TurnRunner)._append_auto_media_tags(
+        reply, {"messages": _speech("a", "/tmp/note.ogg", True)}, [], set(),
+    )
+    assert output == reply
