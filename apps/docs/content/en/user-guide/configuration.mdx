@@ -628,7 +628,9 @@ TERMINAL_SSH_USER=ubuntu
 With sync disabled, Hermes omits links to unsynced files when translating
 cache paths for the SSH terminal. Proactive pruning keeps the original
 tool results intact. Compaction can still shorten them without writing
-archive files or adding links.
+archive files or adding links. When a tool result exceeds the inline limit,
+Hermes keeps the full result in the host cache and returns a preview.
+It skips the fallback copy to the SSH host's temporary directory.
 
 When a foreground command exceeds the capture window, Hermes keeps the
 complete output log on its host outside SSH file sync. The agent sees the
