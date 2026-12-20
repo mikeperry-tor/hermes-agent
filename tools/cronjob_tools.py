@@ -483,15 +483,15 @@ def _latest_job_output_excerpt(
     """Quote only the file returned by this run. Local timestamps cannot identify a report."""
     if not execution_id:
         return None
-    if report is None:
-        from cron.executions import get_execution  # health: allow PLC0415 -- avoid tools -> cron import cycle
-
-        row = get_execution(execution_id)
-        saved = row.get("output_file") if isinstance(row, dict) else None
-        report = Path(saved) if isinstance(saved, str) and saved else None
-    if report is None:
-        return None
     try:
+        if report is None:
+            from cron.executions import get_execution  # health: allow PLC0415 -- avoid tools -> cron import cycle
+
+            row = get_execution(execution_id)
+            saved = row.get("output_file") if isinstance(row, dict) else None
+            report = Path(saved) if isinstance(saved, str) and saved else None
+        if report is None:
+            return None
         text = report.read_text(encoding="utf-8-sig", errors="replace").strip()
         if not text:
             return None
