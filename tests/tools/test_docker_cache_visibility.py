@@ -178,3 +178,39 @@ def test_ssh_root_image_keeps_remote_home(monkeypatch, tmp_path):
     image.touch()
     result = image_generation_tool._postprocess_image_generate_result(json.dumps({"success": True, "image": str(image)}))
     assert json.loads(result)["agent_visible_image"] == "/root/.hermes/cache/generated/output.png"
+
+
+@pytest.mark.parametrize("active", [False, True])
+@pytest.mark.parametrize("sync", [False, True])
+def test_generated_image_follows_scoped_ssh_file_sync(tmp_path, monkeypatch, active, sync):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from tools import image_generation_tool
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_SSH_SYNC_FILES", str(not sync))
+    manager = Mock()
+    env = SimpleNamespace(_remote_home="/home/runner", _sync_manager=manager) if active else None
+    monkeypatch.setattr(image_generation_tool, "_active_terminal_env", lambda task_id: env)
+    image = tmp_path / "cache/generated/output.png"
+    image.parent.mkdir(parents=True)
+    image.touch()
+    token = set_terminal_scope({"TERMINAL_ENV": "ssh", "TERMINAL_SSH_SYNC_FILES": str(sync)})
+    try:
+        raw = json.dumps({"success": True, "image": str(image), "host_image": str(image)})
+        payload = json.loads(image_generation_tool._postprocess_image_generate_result(raw))
+    finally:
+        reset_terminal_scope(token)
+    assert payload["image"] == payload["host_image"] == str(image)
+    if sync:
+        root = "/home/runner" if active else "~"
+        assert payload["agent_visible_image"] == f"{root}/.hermes/cache/generated/output.png"
+    else:
+        assert "agent_visible_image" not in payload
+    if active and sync:
+        manager.sync.assert_called_once_with(force=True)
+    else:
+        manager.sync.assert_not_called()
