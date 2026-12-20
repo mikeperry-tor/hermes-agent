@@ -126,3 +126,14 @@ def test_pending_media_merge_preserves_per_attachment_inline_contract():
 
     assert existing.media_urls == ["/cache/image.png", "/cache/notes.txt"]
     assert existing.media_text_inlined == [None, False]
+
+
+def test_ssh_queued_placeholder_uses_synced_path_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    path = str(tmp_path / "cache/images/queued.png")
+    event = _evt([path], ["image/png"], MessageType.PHOTO)
+    assert _build_media_placeholder(event) == "[User sent an image: ~/.hermes/cache/images/queued.png]"
+    monkeypatch.setenv("TERMINAL_SSH_SYNC_FILES", "false")
+    assert _build_media_placeholder(event) == "[User sent an image: unavailable in this sandbox]"
+    assert event.media_urls == [path]
