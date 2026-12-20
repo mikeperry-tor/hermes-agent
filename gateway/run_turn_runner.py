@@ -1544,7 +1544,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         )
         if not media_tags:
             return final_response
-        unique_tags = (["[[audio_as_voice]]"] if has_voice_directive else []) + list(dict.fromkeys(media_tags))
+        add_voice = has_voice_directive and "[[as_document]]" not in final_response and "[[audio_as_voice]]" not in final_response
+        unique_tags = (["[[audio_as_voice]]"] if add_voice else []) + list(dict.fromkeys(media_tags))
         return final_response + "\n" + "\n".join(unique_tags)
 
     def run_sync(self):
