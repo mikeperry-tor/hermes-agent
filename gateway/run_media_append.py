@@ -98,7 +98,8 @@ def _tts_media_paths(content: str) -> tuple[list[str], bool]:
 
 def _collect_auto_append_media_tags(
     messages: list[dict[str, Any]], history_offset: int = 0,
-    history_media_paths: Optional[set] = None) -> tuple[list[str], bool]:
+    history_media_paths: Optional[set] = None, *, restated_audio: Optional[set[str]] = None,
+) -> tuple[list[str], bool]:
     """Collect real media tags from current-turn producer-tool results only.
 
     Producer allowlist: docs/logs/search results contain example MEDIA: strings that must never become
@@ -114,13 +115,15 @@ def _collect_auto_append_media_tags(
     producer-tool allowlist still applies on the fallback path.
     """
     history_media_paths = history_media_paths or set()
+    prior_audio = {os.path.expanduser(p) for p in history_media_paths if isinstance(p, str)}
     new_messages = (messages[history_offset:]
                     if history_offset and len(messages) >= history_offset else messages)
 
     tool_name_by_call_id = _tool_name_by_call_id(new_messages)
 
     media_tags: list[str] = []
-    has_voice_directive = False
+    voice_paths: set[str] = set()
+    audio_paths: set[str] = set()
     for msg in new_messages:
         if msg.get("role") not in ("tool", "function"):
             continue
@@ -139,11 +142,16 @@ def _collect_auto_append_media_tags(
             continue
         paths, voice = _tts_media_paths(content)
         for path in paths:
-            if path not in history_media_paths:
+            expanded = os.path.expanduser(path)
+            if expanded not in prior_audio:
                 media_tags.append(f"MEDIA:{path}")
-                has_voice_directive |= voice
+                audio_paths.add(expanded)
+                if voice:
+                    voice_paths.add(expanded)
 
-    return media_tags, has_voice_directive
+    # The directive applies to every audio attachment in the message.
+    delivered = audio_paths if restated_audio is None else restated_audio
+    return media_tags, bool(delivered) and delivered <= voice_paths
 
 
 def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
@@ -183,32 +191,6 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
     return paths
 
 
-def _voice_compatible_tts_paths(
-    messages: list[dict[str, Any]], history_offset: int = 0,
-    history_media_paths: Optional[set] = None,
-) -> set[str]:
-    """Expanded paths produced by current-turn voice-compatible ``text_to_speech`` calls."""
-    history_norm = {os.path.expanduser(p) for p in (history_media_paths or ()) if isinstance(p, str)}
-    new_messages = (messages[history_offset:]
-                    if history_offset and len(messages) >= history_offset else messages)
-    tool_name_by_call_id = _tool_name_by_call_id(new_messages)
-    voice_paths: set[str] = set()
-    for msg in new_messages:
-        if msg.get("role") not in ("tool", "function"):
-            continue
-        call_id = str(msg.get("tool_call_id") or msg.get("call_id") or "")
-        if tool_name_by_call_id.get(call_id) not in _TTS_TOOL_NAMES:
-            continue
-        paths, voice = _tts_media_paths(str(msg.get("content") or ""))
-        if not voice:
-            continue
-        for path in paths:
-            expanded = os.path.expanduser(path)
-            if path not in history_norm and expanded not in history_norm:
-                voice_paths.add(expanded)
-    return voice_paths
-
-
 def restore_missing_voice_directive(
     final_response: str, messages: list[dict[str, Any]], history_offset: int = 0,
     history_media_paths: Optional[set] = None,
@@ -219,12 +201,11 @@ def restore_missing_voice_directive(
             or "[[audio_as_voice]]" in final_response
             or "[[as_document]]" in final_response):
         return final_response
-    voice_paths = _voice_compatible_tts_paths(
-        messages, history_offset=history_offset, history_media_paths=history_media_paths,
-    )
-    if not voice_paths:
-        return final_response
     emitted_media, _ = BasePlatformAdapter.extract_media(final_response)
-    if any(os.path.expanduser(path) in voice_paths for path, _ in emitted_media):
-        return f"{final_response}\n[[audio_as_voice]]"
-    return final_response
+    audio = {os.path.expanduser(path) for path, _ in emitted_media if os.path.splitext(path)[1].lower() in _AUDIO_EXTS}
+    if not audio:
+        return final_response
+    _, voice = _collect_auto_append_media_tags(
+        messages, history_offset, history_media_paths, restated_audio=audio,
+    )
+    return f"{final_response}\n[[audio_as_voice]]" if voice else final_response
