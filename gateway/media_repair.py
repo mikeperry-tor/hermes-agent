@@ -1,7 +1,7 @@
 """Repair model-mangled ``computer_use`` screenshot paths in final responses.
 
 Some models rewrite the Windows path ``computer_use`` reported into a POSIX-looking
-one (``C:\\Users\\Alice\\...`` -> ``/Users/Alice/...``) inside an explicit ``MEDIA:``
+one (``C:\\Users\\Alice\\...`` -> ``/Users/Alice/...``) inside an explicit, case-insensitive ``MEDIA:``
 directive, so delivery-path validation rejects it and drops the attachment.
 Deliberately narrow: only rewrites paths in a response that *already* carries a
 ``MEDIA:`` directive whose ``computer_use_<uuid>`` basename exactly matches a
@@ -145,7 +145,7 @@ def _canonical_capture_paths(turn_messages: list[dict[str, Any]]) -> dict[str, s
 
 
 def _repair_explicit_computer_use_media_paths_inner(response: str, messages: list[dict[str, Any]], history_offset: int = 0) -> str:
-    if "MEDIA:" not in response:
+    if "media:" not in response.lower():
         return response
     canonical_by_basename = _canonical_capture_paths(_current_turn_messages(messages, history_offset))
     if not canonical_by_basename:

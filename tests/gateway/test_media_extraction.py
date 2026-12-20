@@ -20,7 +20,8 @@ import pytest
 class TestMediaExtraction:
     """Tests for MEDIA tag extraction from tool results."""
 
-    def test_repairs_explicit_computer_use_media_path_from_json_result(self):
+    @pytest.mark.parametrize("tag", ["MEDIA:", "Media:"])
+    def test_repairs_explicit_computer_use_media_path_from_json_result(self, tag):
         from gateway.media_repair import (
             repair_explicit_computer_use_media_paths as _repair_explicit_computer_use_media_paths,
         )
@@ -29,7 +30,7 @@ class TestMediaExtraction:
         canonical = rf"C:\Users\Alice\AppData\Local\hermes\cache\images\{capture_name}"
         response = (
             "Here is the screenshot.\n"
-            f"MEDIA:/Users/Alice/AppData/Local/hermes/cache/images/{capture_name}"
+            f"{tag}/Users/Alice/AppData/Local/hermes/cache/images/{capture_name}"
         )
         messages = [
             {
@@ -47,7 +48,7 @@ class TestMediaExtraction:
 
         repaired = _repair_explicit_computer_use_media_paths(response, messages)
 
-        assert repaired == f"Here is the screenshot.\nMEDIA:{canonical}"
+        assert repaired == f"Here is the screenshot.\n{tag}{canonical}"
 
     def test_repairs_explicit_path_from_multimodal_text_summary(self):
         from gateway.media_repair import (
