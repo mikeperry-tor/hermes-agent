@@ -537,8 +537,7 @@ def _remote_fs_request(path: str, profile: Optional[str], session: Optional[dict
     return session_files.resolve_remote_fs_request(
         path, profile, session, remote_fs_backend=_remote_fs_backend, file_url_path=_file_url_path,
         fs_profile_home=_fs_profile_home, profile_scope=_profile_scope,
-        get_hermes_home=get_hermes_home, is_host_file=_is_host_file,
-    )
+        get_hermes_home=get_hermes_home, is_host_file=_is_host_file)
 
 
 def _raise_fs_backend_error(exc: Exception) -> None:
