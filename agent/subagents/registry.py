@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
-from agent.subagents.live_log import show_transcript_paths
+from agent.subagents.live_log import visible_transcript_path
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -290,7 +290,6 @@ def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
 def _list_payload(parent_agent: Any) -> dict[str, Any]:
     with _active_subagents_lock:
         records = list(_active_subagents.values())
-    show_paths = show_transcript_paths()
     entries = []
     for r in records:
         if not _owns_subagent_record(r, parent_agent):
@@ -304,7 +303,7 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
             "status": r.get("status"),
             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
             "accepting_steer": bool(r.get("accepting_steer", False)),
-            "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None) if show_paths else None,
+            "live_transcript": visible_transcript_path(getattr(r.get("agent"), "_live_transcript_path", None)),
         })
     from agent.subagents.auto_resume import waiting_entries
     live = {e["subagent_id"] for e in entries}

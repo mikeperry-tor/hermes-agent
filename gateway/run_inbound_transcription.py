@@ -11,8 +11,7 @@ from collections import OrderedDict
 from typing import Optional
 
 from gateway.run_common import _UNSET
-from gateway.run_inbound_media import audio_marker, rehome_inbound_media, unavailable_attachment
-from terminal_backends.credential_files import to_agent_visible_cache_path
+from gateway.run_inbound_media import audio_marker, inbound_media_path, rehome_inbound_media, render_attachment_path
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -168,8 +167,8 @@ class GatewayInboundTranscriptionMixin:
                 abs_path = os.path.abspath(path)
                 duration_str = await _probe_audio_duration(abs_path)
                 suffix = f" (duration: {duration_str})" if duration_str else ""
-                location = abs_path if self._agent_audio_path(path) else "unavailable in this sandbox"
-                notes.append(f"[The user sent a voice message: {location}{suffix}]")
+                note = f"[The user sent a voice message: {abs_path}{suffix}]"
+                notes.append(render_attachment_path(note, abs_path, self._agent_audio_path(path)))
             return (self._prepend_media_prefix("\n\n".join(notes), user_text) if notes else user_text), []
 
         try:
@@ -239,8 +238,7 @@ class GatewayInboundTranscriptionMixin:
         with self._profile_scope_for_source(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             text = event.text or _build_media_placeholder(event)
             for path in event.media_urls:
-                if not to_agent_visible_cache_path(path, host_spill=True):
-                    text = unavailable_attachment(text, path)
+                text = render_attachment_path(text, path, inbound_media_path(path))
             return text
 
     def _pending_event_audio_paths(self, event) -> list[str]:
@@ -342,7 +340,7 @@ class GatewayInboundTranscriptionMixin:
 
     @staticmethod
     def _agent_audio_path(path: str) -> str | None:
-        return to_agent_visible_cache_path(os.path.abspath(path), host_spill=True)
+        return inbound_media_path(os.path.abspath(path))
 
     @classmethod
     def _untranscribed_audio_note(cls, path: str) -> str:

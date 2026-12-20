@@ -18,7 +18,7 @@ from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, f
 from agent.subagents.background import ADMISSION_FAILED, REPORTS_FULL, RETIRING, _new_delegation_id, record_unit_child
 from agent.subagents.child_run import _attach_child, _close_child, _detach_child, _fabricated_entry, _signal_child_stop
 from agent.subagents.config import _get_max_async_children
-from agent.subagents.live_log import show_transcript_paths
+from agent.subagents.live_log import visible_transcript_path
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, describe_subagent_failure, format_batch_tag,
 )
@@ -60,6 +60,14 @@ class _Batch:
     # The delegation.auto_resume scheduler's continue: refused instead of run inline when it cannot detach (its
     # caller is not a turn, so a joined result would never reach the parent).
     detached_only: bool = False
+
+    def transcript(self, index: int) -> str | None:
+        # Only writers retain the original task indexes when a log cannot be created.
+        if isinstance(index, int) and 0 <= index < len(self.live_writers):
+            writer = self.live_writers[index]
+            if writer is not None:
+                return visible_transcript_path(writer.path)
+        return None
 
     def owner_kwargs(self) -> dict[str, Any]:
         """Steer/stop authority of the originating session, passed to every child run."""
@@ -217,8 +225,7 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
                     # promised an automatic resume is not failed: it reports once, later (auto_resume).
                     with _quiet("task failure notice failed", exc_info=True):
                         from agent.subagents.background import push_task_failure_notice
-                        _i = entry.get("task_index", -1)
-                        _live = batch.live_paths[_i] if isinstance(_i, int) and 0 <= _i < len(batch.live_paths) else None
+                        _live = batch.transcript(entry.get("task_index", -1))
                         push_task_failure_notice(
                             batch.unit_id, {**entry, **({"live_transcript": _live} if _live else {})}, n_tasks=n_tasks)
     finally:
@@ -236,9 +243,6 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     children) so each group JOINS only on itself. Live transcripts are finalized but retained as the full-fidelity
     record (retention pruning happens on future dispatches)."""
     from agent.subagents.live_log import update_manifest_statuses
-    if batch.live_paths and not show_transcript_paths():
-        # Suppress paths for early notices and final results, retaining the host writers.
-        batch = replace(batch, live_paths=[])
     results: list = []
     if len(batch.children) == 1:
         results.append(batch.run_child(*batch.children[0]))
@@ -260,8 +264,8 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
         if isinstance(_idx, int) and 0 <= _idx < len(batch.live_writers) and batch.live_writers[_idx] is not None:
             with _quiet("Live transcript finalize failed", exc_info=True):
                 batch.live_writers[_idx].finalize(entry)
-            if _idx < len(batch.live_paths):
-                entry["live_transcript"] = batch.live_paths[_idx]
+            if path := batch.transcript(_idx):
+                entry["live_transcript"] = path
     if batch.refused:
         results.extend(batch.refused)
         results.sort(key=lambda r: r["task_index"])
@@ -279,7 +283,7 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     process_notes = [line for entry in results for line in _process_accounting_lines(entry)]
     if process_notes:
         combined["process_notes"] = process_notes
-    unit_paths = [batch.live_paths[i] for (i, _, _) in batch.children if i < len(batch.live_paths)]
+    unit_paths = [path for i, _, _ in batch.children if (path := batch.transcript(i))]
     if unit_paths:
         combined["live_transcripts"] = unit_paths
     if batch.group is not None:
@@ -417,8 +421,8 @@ _BACKGROUND_NOTES = {
         "one early."
     ),
     "live_transcripts_hint": (
-        "Each subagent streams a human-readable transcript of its operations to the file listed above (append-only, "
-        "one per task). Read or `tail -f` these paths at any time to watch a child work while it runs."
+        "Read the listed files for available task transcripts. Some tasks may have no file, "
+        "and synced copies can lag behind a running child."
     ),
 }
 
@@ -443,8 +447,8 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
         payload["control_hint"] = _BACKGROUND_NOTES["control_hint"]
     if batch.refused:
         payload["refused"] = batch.refused
-    if batch.live_paths and show_transcript_paths():
-        payload["live_transcripts"] = list(batch.live_paths)
+    if paths := [path for i, _, _ in running if (path := batch.transcript(i))]:
+        payload["live_transcripts"] = paths
         payload["live_transcripts_hint"] = _BACKGROUND_NOTES["live_transcripts_hint"]
     return payload
 

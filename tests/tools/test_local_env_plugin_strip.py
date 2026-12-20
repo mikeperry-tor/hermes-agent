@@ -163,6 +163,8 @@ def test_ssh_unsets_an_opted_in_strip_key_the_routed_profile_lacks(child_env, re
     env_passthrough.register_env_passthrough([STRIP_KEYS[0], KEPT_KEY])
     os.environ[STRIP_KEYS[0]] = "remote-account-own"  # the remote shell inherits it
     ssh = SSHEnvironment.__new__(SSHEnvironment)
+    ssh._file_transport = False
+    ssh._sync_manager = None
     # A local shell stands in for sshd: it joins the remote argv into one line and evaluates it.
     ssh._build_ssh_command = lambda extra_args=None, send_env=(): ["bash", "-c", 'eval "$*"', "sshd"]
     ssh.get_temp_dir = lambda: str(child_env)

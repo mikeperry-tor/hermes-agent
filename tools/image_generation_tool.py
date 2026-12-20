@@ -14,6 +14,7 @@ import threading
 import uuid
 from typing import Any, Dict, Optional
 
+from terminal_backends.config import _tenv_bool
 from terminal_backends.terminal_scope import terminal_env
 
 # Imported lazily by _load_fal_client() (~64 ms on every CLI cold start); a test-monkeypatched
@@ -313,13 +314,15 @@ def _active_terminal_env(task_id: str | None):
 
 
 def _agent_cache_base_for_env(env: Any) -> str | None:
+    backend = (terminal_env("TERMINAL_ENV") or "local").strip().lower()
+    if backend == "ssh" and not _tenv_bool("TERMINAL_SSH_SYNC_FILES", "true"):
+        return None
     if env is not None:
         remote_home = getattr(env, "_remote_home", None)
         if remote_home:
             return f"{str(remote_home).rstrip('/')}/.hermes"
         if env.__class__.__name__ in _CONTAINER_HOME_ENVS:
             return "/root/.hermes"
-    backend = (terminal_env("TERMINAL_ENV") or "local").strip().lower()
     return _CACHE_BASE_BY_BACKEND.get(backend)
 
 

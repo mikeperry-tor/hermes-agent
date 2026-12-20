@@ -584,6 +584,11 @@ def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what: 
     return err if path is None else f"MEDIA:{path}"
 
 
+def _model_media_tag(path: str) -> str:
+    visible = to_agent_visible_cache_path(path, host_spill=True)
+    return f"MEDIA:{visible}" if visible else "[MCP media file unavailable in this sandbox]"
+
+
 def _cache_mcp_image_block(block) -> str:
     """Cache an ``ImageContent`` block and return a ``MEDIA:<path>`` tag ("" on any failure)."""
     return _cache_mcp_media_block(block, "image", "cache_image_from_bytes", _mcp_image_extension_for_mime_type)
@@ -665,11 +670,11 @@ def _mcp_result_with_native_images(text: str, image_paths: list[str]) -> Any:
                 continue
             part, note = ready
             if repeat_refusal(part["image_url"]["url"]):
-                notes += f"\n- MEDIA:{path}: not attached; this image is already in context (vision.max_calls_per_image)."
+                notes += f"\n- {_model_media_tag(path)}: not attached; this image is already in context (vision.max_calls_per_image)."
                 continue
             attached.append(part)
             if note:
-                notes += f"\n- MEDIA:{path}: {note}"
+                notes += f"\n- {_model_media_tag(path)}: {note}"
     if not attached:
         if not notes:
             return text
@@ -738,7 +743,7 @@ def _render_mcp_dropped_block_notice(block, block_type: str) -> str:
     return f"[MCP content dropped: unsupported block ({', '.join(details)})]"
 
 
-def _render_mcp_resource_block(block, server_name: str = "") -> str:
+def _render_mcp_resource_block(block, server_name: str = "", *, for_model: bool = True) -> str:
     """Render a ``ResourceLink`` or ``EmbeddedResource`` block as text: embedded text → the
     text; embedded blob → decoded (size-capped) into the document cache with a path marker;
     link → the URI plus a pointer at the server's read_resource tool (no fetch here — links
@@ -777,6 +782,8 @@ def _render_mcp_resource_block(block, server_name: str = "") -> str:
         failed=f"[MCP embedded resource could not be cached: {mime or uri}]")
     if path is None:
         return err
-    if not to_agent_visible_cache_path(path, host_spill=True):
+    if for_model:
+        path = to_agent_visible_cache_path(path, host_spill=True)
+    if not path:
         return f"[MCP resource received ({kind}, {len(raw_bytes)} bytes); file unavailable in this sandbox]"
     return f"[MCP resource saved to {path} ({kind}, {len(raw_bytes)} bytes) — read it with read_file or terminal tools]"

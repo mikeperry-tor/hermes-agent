@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from agent import hook_output_spill as hos
 
 
@@ -72,6 +74,23 @@ class SpillIfOversizedTests(unittest.TestCase):
         finally:
             import shutil
             shutil.rmtree(test_home, ignore_errors=True)
+
+
+@pytest.mark.parametrize("directory", [None, "private", "cache/spillover"])
+def test_ssh_preview_only_points_to_synced_outputs(tmp_path, monkeypatch, directory):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    config = {"enabled": True, "max_chars": 4, "preview_head": 3}
+    if directory:
+        config["directory"] = str(tmp_path / directory)
+    preview = hos.spill_if_oversized("abcdefghi", session_id="s1", config=config)
+    saved, = (tmp_path / (directory or "hook_outputs") / "s1").glob("*.txt")
+    assert saved.read_text() == "abcdefghi\n"
+    assert "abc" in preview and str(tmp_path) not in preview
+    if directory == "cache/spillover":
+        assert f"~/.hermes/cache/spillover/s1/{saved.name}" in preview
+    else:
+        assert "unavailable in this sandbox" in preview
 
 
 if __name__ == "__main__":

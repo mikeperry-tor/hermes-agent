@@ -449,14 +449,12 @@ def freeze_digest(path: str, cwd: Optional[str], *, adding: bool = False) -> str
 
 
 def _gate_workspace() -> tuple[Optional[str], Optional[str]]:
-    """``(cwd, refusal)`` for this check's gates. A multi-session backend's process directory is not
-    the session's project, so gates run in the scoped session workspace (#125369). A declared
-    workspace that is not a directory on this host (deleted, remote, container) is a refusal: a
-    relative gate run anywhere else would check a different project and could pass a failing goal,
-    and no agent turn can fix it, so the caller pauses instead of retrying.
-    No declared workspace keeps the classic resolution (TERMINAL_CWD, else the launch directory)."""
+    """``(cwd, refusal)`` for this check's gates: run in the scoped session workspace (#125369),
+    refusing an unreachable declared workspace or managed SSH executor instead of falling back."""
     from agent.runtime_cwd import resolve_agent_cwd, scoped_session_cwd
-
+    from hermes_cli.main_resume_args import uses_managed_executor
+    if uses_managed_executor():
+        return None, "quality gates are unavailable for an SSH executor workspace"
     declared = scoped_session_cwd()
     if declared:
         path = Path(declared).expanduser()

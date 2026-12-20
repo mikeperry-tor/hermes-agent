@@ -34,7 +34,7 @@ from tools.mcp.models import (
     _resolve_server_key, _server_key)
 from tools.mcp.schema import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
-    _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
+    _model_media_tag, _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error,
@@ -563,7 +563,7 @@ def _error_result_text(result) -> str:
     return "".join(strip_unicode_tags(str(t)) for t in texts if t)
 
 
-def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str]]:
+def _render_content_blocks(result, server_name: str, *, for_model: bool) -> tuple[str, int, list[str]]:
     """Text passes through; image/audio blocks are cached (MEDIA: tags); resource blocks are
     materialized rather than silently dropped; unsupported blocks become an inline drop notice
     (kimi-code#3227). Returns ``(text, usable_parts, image_paths)``: ``usable_parts`` counts REAL
@@ -582,7 +582,10 @@ def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str
         image = _cache_mcp_image_block(block)
         if image.startswith("MEDIA:"):
             image_paths.append(image[len("MEDIA:"):])
-        rendered = image or _cache_mcp_audio_block(block) or _render_mcp_resource_block(block, server_name)
+        media = image or _cache_mcp_audio_block(block)
+        if for_model and media.startswith("MEDIA:"):
+            media = _model_media_tag(media[len("MEDIA:"):])
+        rendered = media or _render_mcp_resource_block(block, server_name, for_model=for_model)
         if rendered:
             parts.append(rendered)
             usable_parts += 1
@@ -678,7 +681,7 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     (structuredContent-only servers); ``_meta`` minus reserved keys is always surfaced."""
     if mcp_field(result, "is_error", "isError", False):
         return tool_error(_sanitize_error(_truncate_mcp_text_result(_error_result_text(result) or "MCP tool returned an error")))
-    text_result, usable_parts, cached_images = _render_content_blocks(result, server_name)
+    text_result, usable_parts, cached_images = _render_content_blocks(result, server_name, for_model=for_model)
     if image_paths is not None:
         image_paths.extend(cached_images)
     structured = _capped_structured_content(result)

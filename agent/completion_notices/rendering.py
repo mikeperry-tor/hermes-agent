@@ -13,6 +13,7 @@ from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
 
 from agent.error_classifier_missing_model import names_missing_model
 from agent.subagents import config as delegate_tool_config
+from agent.subagents.live_log import visible_transcript_path
 
 _DONE = ("completed", "success")
 _REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
@@ -274,8 +275,8 @@ def _recovery_lines(evt: dict) -> list[str]:
              "Unrecorded outcomes remain unknown; inspect evidence before retrying side effects."]
     tails = evt.get("transcript_tails") or {}
     for index, path in (evt.get("task_transcripts") or {}).items():
-        if not evt.get("hide_transcript_paths"):
-            lines.append(f"Task index {index} transcript (may be incomplete): {path}")
+        if not evt.get("hide_transcript_paths") and (visible := visible_transcript_path(path)):
+            lines.append(f"Task index {index} transcript (may be incomplete): {visible}")
         if tails.get(index):
             lines += [f"--- last lines of task {index} transcript ---", tails[index], "--- end ---"]
     if evt.get("git_state_hint"):

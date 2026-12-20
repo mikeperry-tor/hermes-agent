@@ -24,7 +24,7 @@ from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
+from gateway.run_inbound_media import inbound_media_path, record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
@@ -1001,16 +1001,16 @@ class GatewayInboundMixin(
 
     async def _hm_cmd_init(self, event, source, _quick_key):
         # /init builds the prompt first: the ack wording depends on whether AGENTS.md exists.
+        from gateway.session_context_refs import _inbound_workspace
         from hermes_cli.init_command import build_init_prompt_for_cwd
-
+        from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
         try:
-            # The SESSION's active directory, not this process's launch dir: the desktop app
-            # launches the backend from the home directory, so a bare os.getcwd() scanned and
-            # updated the HOME's AGENTS.md instead of the workspace attached to the session.
-            _init_prompt = build_init_prompt_for_cwd(
-                extra=event.get_command_args().strip(),
-                session_key=_quick_key or self._session_key_for_source(source),
-            )
+            _, terminal_policy = _inbound_workspace(self, source)
+            _init_prompt = await asyncio.to_thread(
+                build_init_prompt_for_cwd, extra=event.get_command_args().strip(),
+                session_key=_quick_key or self._session_key_for_source(source), terminal_policy=terminal_policy)
+        except SshWorkspaceFsError as exc:
+            return True, str(exc)
         except Exception:
             return True, t("gateway.init.start_failed")
         _ack = (
@@ -1613,9 +1613,8 @@ class GatewayInboundMixin(
     @staticmethod
     def _inbound_attachment_display_name(path: str, original_name: str = "") -> tuple[str, str | None]:
         """Original or parsed name (never the relay temp name), plus a readable path if available."""
-        from terminal_backends.credential_files import to_agent_visible_cache_path
         basename, name = os.path.basename(path), clean_attachment_filename(original_name)
-        visible = to_agent_visible_cache_path(path, host_spill=os.path.isabs(path))
+        visible = inbound_media_path(path)
         if not name and basename.startswith(_RELAY_MEDIA_PREFIX):
             return _UNKNOWN_ATTACHMENT_NAME, visible
         if not name:
