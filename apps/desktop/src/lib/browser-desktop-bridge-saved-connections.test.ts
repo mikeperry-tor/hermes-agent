@@ -323,12 +323,10 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     )
 
     await desktop.terminal.start({ restoreKey: 'relayed' }).catch(() => undefined)
-    expect([dialed[0]?.pathname, dialed[0]?.searchParams.has('ticket'), dialed[0]?.searchParams.get('relay_ticket'), dialed[0]?.searchParams.has('cwd')])
-      .toEqual(['/hermes/api/relay/mini/api/host-terminal', false, 'hub-relay', false])
+    expect([dialed[0]?.pathname, dialed[0]?.searchParams.has('ticket'), dialed[0]?.searchParams.get('relay_ticket'), dialed[0]?.searchParams.has('cwd')]).toEqual(['/hermes/api/relay/mini/api/host-terminal', false, 'hub-relay', false])
     $connection.set({ ...(await desktop.getConnectionFor!({ connectionId: 'local' })) })
     await desktop.terminal.start({ restoreKey: 'explicit', connectionId: 'mini', profile: 'research', cwd: '/workspace/with space ' }).catch(() => undefined)
-    expect([dialed[1]?.pathname, dialed[1]?.searchParams.get('profile'), dialed[1]?.searchParams.get('cwd'), requests.some(request => request.path.endsWith('/api/fs/default-cwd'))])
-      .toEqual(['/hermes/api/relay/mini/api/host-terminal', 'research', '/workspace/with space ', false])
+    expect([dialed[1]?.pathname, dialed[1]?.searchParams.get('profile'), dialed[1]?.searchParams.get('cwd'), requests.some(request => request.path.endsWith('/api/fs/default-cwd'))]).toEqual(['/hermes/api/relay/mini/api/host-terminal', 'research', '/workspace/with space ', false])
 
     const stream = new URL(await desktop.getGatewayFileStreamUrl!({ connectionId: 'mini', path: '/tmp/a.png' }))
     expect(stream.pathname.startsWith('/hermes/api/relay/mini/')).toBe(true)
