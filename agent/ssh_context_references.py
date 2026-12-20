@@ -20,6 +20,7 @@ class ReferenceWorkspace:
     cwd: str
     backend: Any
     grants: tuple[str, ...] = ()
+    sync_files: bool = True
 
 
 def reference_workspace(terminal_policy: dict | None, *, directory: str | None = None) -> ReferenceWorkspace | None:
@@ -52,7 +53,8 @@ def reference_workspace(terminal_policy: dict | None, *, directory: str | None =
     facts = backend.inspect_projects([cwd], grant)[cwd]
     if facts.get("cwd") != cwd:
         raise SshWorkspaceFsError("ENOENT", "The selected project is unavailable on the SSH executor.")
-    return ReferenceWorkspace(cwd, backend, grant)
+    sync_files = terminal.get("TERMINAL_SSH_SYNC_FILES", "true").lower() in {"true", "1", "yes"}
+    return ReferenceWorkspace(cwd, backend, grant, sync_files)
 
 
 def _file_block(ref, target, size, payload, tokens, limit):
