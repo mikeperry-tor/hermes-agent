@@ -22,6 +22,8 @@ def managed_skill_workspace(skill_dir: Path, *, project: bool = False):
         if facts.get("cwd") != target:
             raise SshWorkspaceFsError("ENOENT", "The project skill directory is unavailable on the SSH executor.")
         return backend, target
+    if not workspace.sync_files:
+        raise SshWorkspaceFsError("EACCES", "Profile skill files require terminal.ssh_sync_files.")
     home = backend.normalize("~")
     local = skill_dir.resolve()
     for own, target_root in _skill_dir_roots(f"{home}/.hermes"):

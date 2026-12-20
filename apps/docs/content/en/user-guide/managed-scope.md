@@ -145,6 +145,10 @@ The dashboard project picker's **New folder** creates one folder on the
 active profile's executor under an existing directory in those roots.
 Choose a parent without symlink components.
 
+With `terminal.ssh_sync_files: false`, Hermes keeps profile skills off the
+executor and refuses their inline shell commands. Project skills already on
+the executor still use their project directories.
+
 Hosted agents use their own sandbox. Their prompts omit managed SSH working
 directories, project instructions, and workspace snapshots, including any
 snapshot saved before the hosted session began.
