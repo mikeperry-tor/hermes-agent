@@ -1091,7 +1091,9 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     if not host_side:
         if env is None and host_path is not None:
             from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- lazy to avoid tools -> terminal_backends import cycle
-            return _persisted(to_agent_visible_cache_path(host_path), f" [host: {host_path}]")
+            visible = to_agent_visible_cache_path(host_path)
+            if visible is not None:
+                return _persisted(visible, f" [host: {host_path}]")
         # Remote backend: reference the mounted/synced path when the sandbox can actually read
         # it, else write into the sandbox temp dir (containers without the spillover mount).
         visible = _sandbox_visible_spillover_path(host_path, env) if host_path else None
