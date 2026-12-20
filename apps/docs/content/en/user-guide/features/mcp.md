@@ -18,6 +18,9 @@ If you have ever wanted Hermes to use a tool that already exists somewhere else,
 The `mcpServers` block in your `~/.claude.json` maps to `mcp_servers` in Hermes' `config.yaml` — and `hermes import-agent claude-code` (from the `agent-importers` plugin) migrates it, along with skills and instructions. See [Import from Other Agents](../import-from-other-agents.md).
 :::
 
+In an ACP editor session, Hermes includes instructions from connected servers
+that provide tools to the session, including those from the serving profile.
+
 ## What MCP gives you
 
 - Access to external tool ecosystems without writing a native Hermes tool first

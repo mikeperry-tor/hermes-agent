@@ -1116,6 +1116,41 @@ def get_registered_mcp_server_names() -> set:
         return set(_store.tool_server_names.values())
 
 
+def get_mcp_server_instructions(
+    tool_names: set[str] | frozenset[str], *, scope: Optional[str] = None
+) -> list[tuple[str, str]]:
+    """Return sorted ``(server_name, raw_instructions)`` pairs for connected MCP
+    servers that own at least one tool in *tool_names* and are visible in *scope*."""
+    if not tool_names:
+        return []
+    if scope is None:
+        scope = _models._mcp_registry_scope()
+    from tools.registry import registry  # health: allow PLC0415 -- avoid registry and MCP import cycle
+
+    # Only the active editor session inherits its serving profile's registrations.
+    editor = _models._is_session_tool_scope(scope)
+    server_names = set()
+    for name in tool_names:
+        if not name.startswith("mcp_"):
+            continue
+        entry = registry.snapshot_registration(name, scope=scope)
+        if entry is None and editor:
+            entry = registry.snapshot_registration(name, scope=_models._profile_scope())
+        if entry and entry.toolset.startswith("mcp-"):
+            server_names.add(entry.toolset.removeprefix("mcp-"))
+    with _store.lock:
+        results: list[tuple[str, str]] = []
+        for server_name in sorted(server_names):
+            key = _resolve_server_key(server_name, scope, current=False)
+            server = _store.servers.get(key)
+            if server is None or server.session is None:
+                continue
+            raw = getattr(getattr(server, "initialize_result", None), "instructions", None)
+            if isinstance(raw, str) and raw.strip():
+                results.append((server_name, raw))
+        return results
+
+
 _managers_lock = threading.Lock()
 _managers: dict[str, MCPManager] = {}
 

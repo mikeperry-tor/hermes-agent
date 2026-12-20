@@ -56,7 +56,7 @@ def test_adopting_profile_restores_its_overlay_after_parked_tool_revival(tmp_pat
                     enabled_toolsets=["mcp-shared"],
                 )
             )
-            assert json.loads(res_a["result"])["item_id"] == "adopted-a"
+            assert res_a["item_id"] == "adopted-a"
             assert registry.get_entry("mcp__shared__read_item") is not None
 
             res_b = json.loads(
@@ -66,7 +66,7 @@ def test_adopting_profile_restores_its_overlay_after_parked_tool_revival(tmp_pat
                     enabled_toolsets=["mcp-shared_b"],
                 )
             )
-            assert json.loads(res_b["result"])["item_id"] == "adopted-b"
+            assert res_b["item_id"] == "adopted-b"
             assert registry.get_entry("mcp__shared_b__read_item") is not None
 
         force_park_http_server("shared", task_a, owner_home=owner_home)
@@ -78,7 +78,7 @@ def test_adopting_profile_restores_its_overlay_after_parked_tool_revival(tmp_pat
                     enabled_toolsets=["mcp-shared"],
                 )
             )
-            assert json.loads(owner_res["result"])["item_id"] == "owner-first"
+            assert owner_res["item_id"] == "owner-first"
             live_session = task_a.session
             assert live_session is not None and not task_a._parked_tool_names
 
@@ -91,7 +91,7 @@ def test_adopting_profile_restores_its_overlay_after_parked_tool_revival(tmp_pat
                     enabled_toolsets=["mcp-shared"],
                 )
             )
-            assert json.loads(adopter_res["result"])["item_id"] == "adopter-after"
+            assert adopter_res["item_id"] == "adopter-after"
             assert task_a.session is live_session
             assert not task_a._reconnect_event.is_set()
             assert registry.get_entry("mcp__shared__read_item") is not None
