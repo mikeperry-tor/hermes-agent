@@ -628,6 +628,10 @@ TERMINAL_SSH_USER=ubuntu
 With sync disabled, Hermes omits links to unsynced files when translating
 cache paths for the SSH terminal.
 
+When a foreground command exceeds the capture window, Hermes keeps the
+complete output log on its host outside SSH file sync. The agent sees the
+beginning and end of the output and the total character count.
+
 **How it works:** Connects at init time with `BatchMode=yes` and `StrictHostKeyChecking=accept-new`, then captures the remote login shell's environment once into a snapshot file. Every command runs as a fresh `bash -c` that sources that snapshot, `cd`s to the tracked working directory, and runs your command.
 
 `read_file` uses Python 3 on the POSIX SSH target to resolve paths, check
