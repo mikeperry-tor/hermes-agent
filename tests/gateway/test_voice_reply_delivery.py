@@ -183,3 +183,16 @@ class TestAutoTTSSidecarNote:
         bare = GatewayRunner.__new__(GatewayRunner)
         bare._session_states = {"sig:bare": SessionState()}
         assert bare._auto_tts_sidecar_note(_make_event(), _make_event().source, "sig:bare") is None
+
+
+def test_legacy_errors_and_stale_tags_do_not_grant_voice_delivery():
+    path = "/tmp/stale.ogg"
+    tag = f"[[audio_as_voice]]\nMEDIA:{path}"
+    for content in (
+        f"Error generating audio: {tag}",
+        json.dumps({"success": True, "file_paths": ["/tmp/current.ogg"], "file_path": path,
+                    "media_tag": tag, "voice_compatible": True}),
+        json.dumps({"success": True, "file_path": path, "media_tag": tag, "voice_compatible": False}),
+    ):
+        reply = f"MEDIA:{path}"
+        assert restore_missing_voice_directive(reply, _tts_turn_messages(path, raw_content=content)) == reply
