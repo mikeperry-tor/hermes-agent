@@ -143,3 +143,27 @@ async def test_slack_and_mattermost_audio_uploads_retain_path(tmp_path):
             text, transcripts = await runner._transcribe_pending_audio_event_once(event)
         assert transcripts == ["speech"] and stt.call_count == 1
         assert text.count(str(upload)) == 1 and str(voice) not in text
+
+
+@pytest.mark.asyncio
+async def test_deduplicated_upload_without_terminal_access(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "false")
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.config = GatewayConfig(stt_include_audio_path=False, stt_echo_transcripts=False)
+    audio = tmp_path / "cache" / "audio"
+    audio.mkdir(parents=True)
+    paths = [audio / "voice.m4a", audio / "upload.m4a"]
+    for path in paths:
+        path.write_bytes(b"clip")
+    event = SimpleNamespace(
+        source=SimpleNamespace(profile="default"), text="caption",
+        media_urls=list(map(str, paths)), media_types=["audio/mp4", "audio/mp4; disposition=attachment"],
+    )
+    with patch("speech.transcription.transcriber.transcribe_audio",
+               return_value={"success": True, "transcript": "speech"}) as stt:
+        text, transcripts = await runner._transcribe_pending_audio_event_once(event)
+    assert transcripts == ["speech"] and stt.call_count == 1
+    assert "[User sent audio: unavailable in this sandbox]" in text
+    assert str(tmp_path) not in text and "None" not in text
