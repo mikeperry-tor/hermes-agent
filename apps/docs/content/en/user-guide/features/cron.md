@@ -71,6 +71,10 @@ A scheduled agent sees nonempty notes in its prompt. Don't store secrets here. A
 
 The Markdown files under `cron/output/JOB_ID/` are separate from notes and execution history. Hermes keeps the newest 50 per job by default. Set `cron.output_retention` to a nonpositive number only if you manage cleanup yourself.
 
+SSH file sync excludes these Markdown files. When a manual run returns a
+truncated excerpt to an SSH agent, Hermes marks the full output unavailable
+and keeps the file on the host.
+
 To re-arm a one-shot job, use `hermes cron resume JOB_ID --at 2030-01-01T09:00:00Z` with your desired future timestamp, **or** `hermes cron resume JOB_ID --run-now`. This changes the scheduled run, unlike a manual test fire.
 
 ## Creating scheduled tasks

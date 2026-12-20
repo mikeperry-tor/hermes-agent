@@ -503,6 +503,14 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
     return mapped if mapped is not None else host_path
 
 
+def agent_visible_output_path(host_path: str) -> str | None:
+    """A file written on the Hermes host has no SSH path outside the synced cache."""
+    visible = to_agent_visible_cache_path(host_path, host_spill=True)
+    if visible == host_path and _terminal_backend() == "ssh":
+        return None
+    return visible
+
+
 def iter_cache_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
     """Per-file cache entries (Modal upload/resync); skips symlinks. ``cache/generated`` is
     never swept, so only its files from the last ``MEDIA_CACHE_MAX_AGE_HOURS`` are synced —

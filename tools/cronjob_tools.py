@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import hermes_constants
 from hermes_constants import display_hermes_home
-from terminal_backends.credential_files import to_agent_visible_cache_path
+from terminal_backends.credential_files import agent_visible_output_path
 
 logger = logging.getLogger(__name__)
 
@@ -494,7 +494,7 @@ def _latest_job_output_excerpt(job_id: str, max_chars: int = 2000, *, execution_
             if (latest_execution(job_id) or {}).get("id") != execution_id:
                 return None
         if len(text) > max_chars:
-            path = to_agent_visible_cache_path(str(files[-1]), host_spill=True)
+            path = agent_visible_output_path(str(files[-1]))
             text = text[:max_chars] + f"\n… (truncated; full output: {path or 'unavailable in this sandbox'})"
         return text
     except Exception:
