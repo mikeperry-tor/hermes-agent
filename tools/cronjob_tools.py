@@ -475,9 +475,19 @@ def execute_job_for_event(
     return _execute_job_now(job, extra_prompt=extra_prompt)
 
 
-def _latest_job_output_excerpt(job_id: str, max_chars: int = 2000, *, execution_id, report: Optional[Path]) -> Optional[str]:
+def _latest_job_output_excerpt(
+    job_id: str, max_chars: int = 2000, *, execution_id, report: Optional[Path] = None,
+) -> Optional[str]:
     """Quote only the file returned by this run. Local timestamps cannot identify a report."""
-    if not execution_id or report is None:
+    if not execution_id:
+        return None
+    if report is None:
+        from cron.executions import get_execution  # health: allow PLC0415 -- avoid tools -> cron import cycle
+
+        row = get_execution(execution_id)
+        saved = row.get("output_file") if isinstance(row, dict) else None
+        report = Path(saved) if isinstance(saved, str) and saved else None
+    if report is None:
         return None
     try:
         text = report.read_text(encoding="utf-8-sig", errors="replace").strip()
