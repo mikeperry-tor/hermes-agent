@@ -327,7 +327,7 @@ def _never_started_unit(batch: _Batch, why: str) -> dict:
 def _visible_live_path(path: str) -> str:
     from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- lazy to avoid agent -> terminal_backends import cycle
 
-    return to_agent_visible_cache_path(path)
+    return to_agent_visible_cache_path(path) or path
 
 
 _SYNC_FALLBACK_NOTES = {
