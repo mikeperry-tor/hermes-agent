@@ -66,18 +66,23 @@ def test_foreground_overflow(backend, tmp_path, monkeypatch):
         assert obj['full_output_path'] == str(path) and 'page it with read_file' in obj['truncation_note']
 
 
-def test_manual_job_completion(backend, monkeypatch):
+@pytest.mark.parametrize('deliver', ['local', 'telegram'])
+def test_manual_job_completion(backend, monkeypatch, deliver):
     from cron.jobs import get_cron_output_dir
     from tools import cronjob_tools
 
     path = get_cron_output_dir() / 'demo' / 'report.md'
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('report content' * 300)
-    monkeypatch.setattr(cronjob_tools, 'get_job', lambda job_id: {})
-    result = cronjob_tools._manual_run_completion({'success': True}, 'demo', 'Report', 'local', 0)
+    monkeypatch.setattr(cronjob_tools, 'get_job', lambda job_id: {
+        'last_delivery_error': 'offline', 'last_delivery_reached_none': True,
+        'last_delivery_reached_none_execution_id': 'run-1',
+    })
+    monkeypatch.setattr(cronjob_tools, 'latest_execution', lambda job_id: {'id': 'run-1'})
+    result = cronjob_tools._manual_run_completion({'success': True}, 'demo', 'Report', deliver, 0, 'run-1')
     summary = result['summary']
     assert 'report content' in summary and 'truncated' in summary
-    if backend == 'session':
+    if backend in ('session', 'ssh'):
         assert path.name not in summary and 'unavailable in this sandbox' in summary
     else:
         assert f'full output: {path}' in summary
