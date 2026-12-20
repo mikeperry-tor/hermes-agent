@@ -16,6 +16,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
+from terminal_backends.config import _tenv_bool
 from terminal_backends.terminal_scope import bound_terminal_task
 from hermes_cli.config import cfg_get
 from hermes_cli.home_data_layout import SKILL_UNMOUNTABLE_SUBPATHS
@@ -463,7 +464,7 @@ def _docker_cache_path(host_path: str, mapped: str | None, task_id: str | None) 
 
 def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.hermes", *,
                                 task_id: str | None = None, host_spill: bool = False) -> str | None:
-    """Translate a host cache path for the active backend, or None for an unmounted Docker cache.
+    """Translate a host cache path for the active backend, or None if the backend cannot see it.
 
     Mirrors ``_agent_cache_base_for_env`` in tools/image_generation_tool.py: docker/modal mount at
     ``/root/.hermes``; ssh/daytona/vercel_sandbox under ``~/.hermes``; plugin backends declare
@@ -493,6 +494,8 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
         container_base = str(plugin_base)
 
     mapped = map_cache_path_to_container(host_path, container_base=container_base)
+    if backend == "ssh" and mapped is not None and not _tenv_bool("TERMINAL_SSH_SYNC_FILES", "true"):
+        return None
     # Desktop can stage a paste in the launch home before the turn routes to a named profile.
     if backend == "docker" and (mapped is not None or host_spill or
             Path(host_path).resolve().is_relative_to(get_default_hermes_root().resolve() / "composer-pastes")):
