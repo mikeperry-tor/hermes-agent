@@ -41,13 +41,18 @@ _TIME_FMT = "%Y-%m-%d %H:%M:%S"
 
 def show_transcript_paths() -> bool:
     """Keep host logs for recovery even when the parent's terminal cannot read them."""
+    return visible_transcript_path(live_transcript_root()) is not None
+
+
+def visible_transcript_path(path: str | Path | None) -> str | None:
+    """Render the parent's readable copy without changing the host location used for recovery."""
     from terminal_backends.terminal_scope import TerminalPolicyUnavailable  # health: allow PLC0415 -- avoid loading terminal backends for host log maintenance
     from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- avoid loading terminal backends for host log maintenance
 
     try:
-        return to_agent_visible_cache_path(str(live_transcript_root())) is not None
+        return to_agent_visible_cache_path(str(path)) if path else None
     except TerminalPolicyUnavailable:
-        return False
+        return None
 
 
 def live_transcript_root(home: Optional[Path] = None) -> Path:
@@ -279,7 +284,7 @@ def create_live_transcripts(
         paths: list[str] = [str(w.path) for w in made if w.path is not None]
         if not paths:
             return None, [None] * n, []
-        _write_manifest(deleg_id, task_list, paths, model=model, provider=provider, home=home)
+        _write_manifest(deleg_id, task_list, writers, model=model, provider=provider, home=home)
         return deleg_id, writers, paths
     return None, [None] * n, []
 
@@ -289,7 +294,7 @@ def _manifest_path(delegation_id: str, home: Optional[Path] = None) -> Path:
 
 
 def _write_manifest(delegation_id: str, task_list: list[dict[str, Any]],
-                    paths: list[str], model: Optional[str] = None,
+                    writers: list[Optional[LiveTranscriptWriter]], model: Optional[str] = None,
                     provider: Optional[str] = None, home: Optional[Path] = None) -> None:
     with _best_effort("manifest write"):
         _dump_json(_manifest_path(delegation_id, home), {
@@ -299,7 +304,7 @@ def _write_manifest(delegation_id: str, task_list: list[dict[str, Any]],
                 "index": i,
                 # Same mounted dir as the .log files, so the goal needs the same redaction.
                 "goal": hidden_head(str(t.get("goal", "")), 500, _redact),
-                "log": paths[i] if i < len(paths) else None,
+                "log": str(writer.path) if (writer := writers[i]) else None,
                 "status": "running"} for i, t in enumerate(task_list)]})
 
 
