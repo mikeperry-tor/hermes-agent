@@ -3065,15 +3065,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     @staticmethod
     def _mask_json_string_media(content: str) -> str:
-        """Keep tags in stored JSON string values out of delivery and display cleanup.
-
-        Mask the whole value so a relative path or quoted tag inside it cannot become an
-        attachment. Ordinary MEDIA:"..." tags outside JSON remain scannable.
-        """
+        """Mask whole JSON values with media tags, leaving standalone MEDIA:"..." tags intact."""
         if '"' not in content or "media:" not in content.lower():
             return content
-        # Value-context string: quote preceded by : , { or [; escape-aware body to the closing
-        # quote.
+        # Match value positions and skip escaped quotes inside the string.
         spans = [
             m.span(1) for m in re.finditer(r'(?<=[:,{\[])\s*"((?:[^"\\\n]|\\.)*)"', content)
             if "media:" in m.group(1).lower()]
