@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from terminal_backends.credential_files import to_agent_visible_cache_path
+from terminal_backends.credential_files import agent_visible_output_path
 from tools.results import (
     DEFAULT_RESULT_SIZE_CHARS, _coerce_int, _coerce_positive_int, _prune_spillover_once, get_spillover_dir,
 )
@@ -82,7 +82,7 @@ def save_full_text(
         ensure_spill_dir(spill_dir, private=bool(directory))
         path = spill_dir / f"{name}.txt"
         write_text_exclusive(path, data, private=True, overwrite=by_content, errors="replace")
-        visible = to_agent_visible_cache_path(str(path), host_spill=True)
+        visible = agent_visible_output_path(str(path))
     except Exception as exc:  # health: allow BLE001 -- a disk failure must never blow up the turn; logged, and the notice says so
         logger.warning("saving oversized injected text failed: %s", exc)
         return "full content unavailable — spill write failed"
