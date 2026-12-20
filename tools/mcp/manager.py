@@ -1127,13 +1127,17 @@ def get_mcp_server_instructions(
         scope = _models._mcp_registry_scope()
     from tools.registry import registry  # health: allow PLC0415 -- avoid registry and MCP import cycle
 
-    # Tool names can belong to different connections in different profiles.
-    server_names = {
-        entry.toolset.removeprefix("mcp-")
-        for name in tool_names
-        if name.startswith("mcp_") and (entry := registry.snapshot_registration(name, scope=scope))
-        and entry.toolset.startswith("mcp-")
-    }
+    # Only the active editor session inherits its serving profile's registrations.
+    editor = _models._is_session_tool_scope(scope)
+    server_names = set()
+    for name in tool_names:
+        if not name.startswith("mcp_"):
+            continue
+        entry = registry.snapshot_registration(name, scope=scope)
+        if entry is None and editor:
+            entry = registry.snapshot_registration(name, scope=_models._profile_scope())
+        if entry and entry.toolset.startswith("mcp-"):
+            server_names.add(entry.toolset.removeprefix("mcp-"))
     with _store.lock:
         results: list[tuple[str, str]] = []
         for server_name in sorted(server_names):
