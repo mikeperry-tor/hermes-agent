@@ -111,17 +111,21 @@ async def test_queued_reply_note_in_final_caption(two_homes, routed, monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('flow', ['steer', 'decline', 'queued', 'ssh', 'legacy', 'targetlegacy', 'missing', 'failed',
-                                  'retained', 'stt_failure', 'failed_steer', 'local', 'ssh_move', 'persistent'])
+                                  'retained', 'stt_failure', 'failed_steer', 'local', 'ssh_move', 'ssh_queued_move',
+                                  'ssh_target', 'ssh_same', 'persistent'])
 async def test_voice_delivery(two_homes, flow, monkeypatch):
     from gateway.platforms.base import get_audio_cache_dir
 
     a, b = two_homes
-    target = a if flow in ('steer', 'failed_steer') else b
-    readable = flow in ('local', 'ssh_move', 'persistent')
+    target = a if flow in ('steer', 'failed_steer', 'ssh_same') else b
+    readable = flow in ('local', 'persistent')
+    failed_ssh_move = flow in ('ssh_move', 'ssh_queued_move')
     for home in (a, b):
         backend = 'ssh' if home == a and flow == 'ssh' else 'docker'
-        if home == b and flow in ('local', 'ssh_move'):
-            backend = flow.removesuffix('_move')
+        if home == target and (failed_ssh_move or flow in ('ssh_target', 'ssh_same')):
+            backend = 'ssh'
+        elif home == target and flow == 'local':
+            backend = 'local'
         (home / 'config.yaml').write_text(yaml.safe_dump({'terminal': {
             'backend': backend, 'container_persistent': home != target or readable}}))
     path = a / ('audio_cache' if flow == 'legacy' else 'cache/audio') / 'audio_12345678.ogg'
@@ -174,17 +178,25 @@ async def test_voice_delivery(two_homes, flow, monkeypatch):
         if flow == 'queued':
             preview = runner._busy_interrupt_text(event)
             assert preview and path.name not in preview and 'summary' in preview
-        if flow in ('queued', 'ssh', 'stt_failure'):
+        if flow in ('queued', 'ssh', 'stt_failure', 'ssh_queued_move'):
             prepared, _ = await runner._transcribe_pending_audio_event_once(event)
             assert prepared and path.name in prepared
             assert ('~/.hermes/' if flow == 'ssh' else '/root/.hermes/') in prepared
         if flow == 'missing':
             path.unlink()
-        if flow == 'failed' or readable:
+        if flow == 'failed' or readable or failed_ssh_move:
             monkeypatch.setattr('gateway.run_inbound_media.shutil.move', MagicMock(side_effect=OSError))
         if flow != 'steer':
             text = await runner._prepare_profile_scoped_inbound_message_text(event=event, source=source, history=[])
     assert text and 'summary' in text
+    if flow in ('ssh_target', 'ssh_same'):
+        assert event.media_urls == [str(target / 'cache/audio' / path.name)]
+        assert 'two cartons' in text and stt.call_count == 1
+        assert text.count(f'~/.hermes/cache/audio/{path.name}') == 2 and str(target) not in text
+        return
+    if failed_ssh_move:
+        assert path.is_file() and event.media_urls == [str(path)]
+        assert stt.call_args.args[0] == str(path)
     if readable:
         assert path.is_file() and stt.call_count == 1 and 'two cartons' in text
         assert f'[User sent audio: {path}]' in text and f'saved at: {path}]' in text
@@ -196,3 +208,18 @@ async def test_voice_delivery(two_homes, flow, monkeypatch):
         assert 'could not be transcribed' in text
     elif flow != 'missing':
         assert 'two cartons' in text and stt.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('sync', [True, False])
+async def test_ssh_voice_without_transcription(tmp_path, monkeypatch, sync):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setenv('TERMINAL_ENV', 'ssh')
+    monkeypatch.setenv('TERMINAL_SSH_SYNC_FILES', str(sync))
+    monkeypatch.setattr('gateway.run._probe_audio_duration', AsyncMock(return_value=None))
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(stt_enabled=False)
+    path = _adapter_cached(tmp_path, 'audio', 'voice.ogg')
+    text, transcripts = await runner._enrich_message_with_transcription('summary', [path])
+    assert not transcripts and 'summary' in text and path not in text
+    assert ('~/.hermes/cache/audio/voice.ogg' if sync else 'unavailable in this sandbox') in text

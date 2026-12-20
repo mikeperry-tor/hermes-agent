@@ -2299,12 +2299,12 @@ def _event_media_is_video(event, index: int) -> bool:
 def _build_media_placeholder(event) -> str:
     """Text placeholder for media-only events (later replaced by vision enrichment).
     Queued media is dequeued via .text only, so a caption-less event would otherwise be lost."""
-    from terminal_backends.credential_files import to_agent_visible_cache_path
+    from gateway.run_inbound_media import inbound_media_path
     kinds = ((_event_media_is_image, "an image"), (_event_media_is_audio, "audio"), (_event_media_is_video, "a video"))
     parts = []
     for i, url in enumerate(getattr(event, "media_urls", None) or []):
         kind = next((name for matches, name in kinds if matches(event, i)), "a file")
-        location = to_agent_visible_cache_path(url, host_spill=os.path.isabs(url)) or "unavailable in this sandbox"
+        location = inbound_media_path(url) or "unavailable in this sandbox"
         parts.append(f"[User sent {kind}: {location}]")
     return "\n".join(parts)
 
