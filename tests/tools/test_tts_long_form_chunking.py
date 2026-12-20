@@ -101,3 +101,40 @@ class TestBuildAudioDeliveryFiles:
         profile = AudioDeliveryProfile(platform="default", max_file_bytes=50)
         with pytest.raises(ValueError, match="exceeds"):
             _build_audio_delivery_files([str(f)], out, profile)
+
+
+@pytest.mark.parametrize("backend", ["ssh", "local", "unmounted"])
+@pytest.mark.parametrize("text, count", [("hello", 1), ("a" * 5000, 2)], ids=["single", "multiple"])
+def test_speech_reports_terminal_paths_only_for_visible_deliverables(monkeypatch, backend, text, count):
+    import json
+    from pathlib import Path
+
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from tools.registry import registry
+
+    def synthesize(_text, path, _config, **kwargs):
+        Path(path).write_bytes(b"audio")
+        return path
+
+    monkeypatch.setattr("tools.tts_tool._load_tts_config", lambda: {"provider": "openai"})
+    monkeypatch.setattr("tools.tts_tool._generate_openai_tts", synthesize)
+    monkeypatch.setattr("speech.synthesis.delivery._concat_audio_files", lambda *a, **kw: None)
+    if backend == "unmounted":
+        monkeypatch.setattr("terminal_backends.credential_files.to_agent_visible_cache_path", lambda path: None)
+    token = set_terminal_scope({"TERMINAL_ENV": "docker" if backend == "unmounted" else backend})
+    try:
+        payload = json.loads(registry.dispatch("text_to_speech", {"text": text}))
+    finally:
+        reset_terminal_scope(token)
+
+    assert payload["success"], payload
+    files = payload["file_paths"]
+    assert len(files) == count and payload["file_path"] == files[0]
+    assert all(Path(path).read_bytes() == b"audio" and ".chunk" not in path for path in files)
+    assert payload["media_tag"] == "\n".join(f"MEDIA:{path}" for path in files)
+    if backend == "ssh":
+        visible = [f"~/.hermes/cache/audio/{Path(path).name}" for path in files]
+        assert payload["agent_visible_audio"] == visible[0]
+        assert payload["agent_visible_audio_paths"] == visible
+    else:
+        assert "agent_visible_audio" not in payload and "agent_visible_audio_paths" not in payload
