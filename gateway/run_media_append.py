@@ -186,7 +186,7 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
                 # Same structured-only rule as delivery: an echoed prompt path was never sent.
                 paths.update(_json_payload_media_paths(tool_name, content)[:1])
                 continue
-        if "MEDIA:" in content:
+        if "media:" in content.lower():
             _add_text_media_paths(content)
     return paths
 
@@ -197,9 +197,7 @@ def restore_missing_voice_directive(
 ) -> str:
     """Restore ``[[audio_as_voice]]`` when the model echoes a voice-compatible TTS ``MEDIA:``
     path from this turn without the marker, unless ``[[as_document]]`` opts out."""
-    if ("MEDIA:" not in final_response
-            or "[[audio_as_voice]]" in final_response
-            or "[[as_document]]" in final_response):
+    if "[[audio_as_voice]]" in final_response or "[[as_document]]" in final_response:
         return final_response
     emitted_media, _ = BasePlatformAdapter.extract_media(final_response)
     audio = {os.path.expanduser(path) for path, _ in emitted_media if os.path.splitext(path)[1].lower() in _AUDIO_EXTS}

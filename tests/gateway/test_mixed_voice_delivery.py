@@ -35,3 +35,25 @@ def test_automatic_speech_respects_document_request():
         "[[as_document]]", {"messages": _speech("a", "/tmp/note.ogg", True)}, [], set(),
     )
     assert BasePlatformAdapter.extract_media(output)[0] == [("/tmp/note.ogg", False)]
+
+
+@pytest.mark.parametrize("reply,expected", [
+    ("media:/tmp/song.mp3", [("/tmp/song.mp3", False)]),
+    ("Media:/tmp/note.ogg", [("/tmp/note.ogg", True)]),
+])
+def test_mixed_case_media_uses_only_restated_files(reply, expected):
+    output = object.__new__(TurnRunner)._append_auto_media_tags(
+        reply, {"messages": _speech("a", "/tmp/note.ogg", True)}, [], set(),
+    )
+    assert BasePlatformAdapter.extract_media(output)[0] == expected
+
+
+def test_mixed_case_history_suppresses_repeated_speech():
+    from gateway.run_media_append import _collect_history_media_paths
+
+    history = [{"role": "assistant", "content": "media:/tmp/note.ogg"}]
+    paths = _collect_history_media_paths(history)
+    output = object.__new__(TurnRunner)._append_auto_media_tags(
+        "Done", {"messages": history + _speech("a", "/tmp/note.ogg", True)}, history, paths,
+    )
+    assert output == "Done"
