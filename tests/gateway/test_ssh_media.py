@@ -87,3 +87,25 @@ def test_guarded_delivery_uses_the_executor_without_an_existing_terminal(tmp_pat
     remote["available"] = False
     assert fetch_managed_media(collision) is None
     assert list(cache.iterdir()) == [Path(staged)]
+
+
+def test_managed_prose_is_not_an_attachment(monkeypatch):
+    monkeypatch.setattr(base, "_managed_media_delivery", lambda: True)
+    adapter = base.BasePlatformAdapter
+    prose = "Platforms on social media: Twitter, Mastodon"
+    assert adapter.extract_media(prose) == ([], prose)
+    assert adapter.strip_media_directives_for_display(prose) == prose
+    for tag, path in [("MEDIA:report", "report"), ("MEDIA: ./report", "./report"),
+                      ("Media: /workspace/a.pdf", "/workspace/a.pdf")]:
+        assert adapter.extract_media(tag)[0] == [(path, False)]
+
+
+def test_managed_backup_names_do_not_check_host_files(monkeypatch):
+    monkeypatch.setattr(base, "_managed_media_delivery", lambda: True)
+
+    def unexpected(path):
+        raise AssertionError("Managed media looked up a gateway file")
+
+    monkeypatch.setattr(base, "_existing_regular_file", unexpected)
+    path = "/workspace/report.pdf_backup copy.txt"
+    assert base.BasePlatformAdapter.extract_media(f"MEDIA:{path}") == ([(path, False)], "")

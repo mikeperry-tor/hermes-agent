@@ -1276,11 +1276,11 @@ _BACKUP_END = re.compile(r"\.(?:" + _MEDIA_EXT_ALTERNATION + r")_\S+(?=\s)", re.
 
 
 def _media_tag_matches(masked: str):
-    # A spaced match can run into prose ending in a known extension. Keep a real full
-    # filename first; otherwise stop at a real backup, before the first-space fallback.
+    # Only the local backend can disambiguate backup filenames on disk.
     for match in MEDIA_TAG_CLEANUP_RE.finditer(masked):
         raw = match.group("path")
-        if (end := _BACKUP_END.search(raw)) and not _existing_regular_file(_normalize_media_tag_path(raw)):
+        if ((end := _BACKUP_END.search(raw)) and not _managed_media_delivery()
+                and not _existing_regular_file(_normalize_media_tag_path(raw))):
             shorter = MEDIA_TAG_CLEANUP_RE.match(masked, match.start(), match.start("path") + end.end())
             if shorter and _existing_regular_file(_normalize_media_tag_path(shorter.group("path"))):
                 match = shorter

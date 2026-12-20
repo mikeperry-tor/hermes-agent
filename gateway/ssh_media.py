@@ -78,7 +78,7 @@ def managed_media_delivery() -> bool:
 
 
 _MANAGED_MEDIA_TOKEN_RE = re.compile(
-    r'''[`"'*_]{0,3}MEDIA:[ \t]*(?P<path>(?:~/|/|\./|\.\./)?[^\s:"'`<>]+)''',
+    r'''[`"'*_]{0,3}MEDIA:(?:[ \t]+(?=[~/]|\.{1,2}/)|(?=\S))(?P<path>(?:~/|/|\./|\.\./)?[^\s:"'`<>]+)''',
     re.IGNORECASE,
 )
 
