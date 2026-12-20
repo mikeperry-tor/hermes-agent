@@ -26,7 +26,7 @@ from agent.replay_cleanup import canonicalize_replay_history
 from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
-from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
+from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.base_exec_approval import ea_default_reason_text
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
 from gateway.turn_context import TurnContext
@@ -1445,23 +1445,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         extract_media() delivers each file once. Scoped to THIS turn (slice at len(agent_history)) so
         a stale MEDIA: path from an earlier turn never rides a later reply; the history-path dedup is
         the secondary guard — and the sole one when mid-run compression shrank the list."""
-        from gateway.run_media_append import _collect_auto_append_media_tags
-        from gateway.platforms.base import _managed_media_delivery
-        if "MEDIA:" in final_response and not _managed_media_delivery():
-            # The model restated its own MEDIA: tag, so no tag is appended (that would send the file
-            # twice), but when it restated THIS turn's undelivered TTS file the [[audio_as_voice]]
-            # still applies; an unrelated restated file stays a file card.
-            if "[[audio_as_voice]]" in final_response:
-                return final_response
-            tags, has_voice_directive = _collect_auto_append_media_tags(
-                result.get("messages", []), history_offset=len(agent_history),
-                history_media_paths=history_media_paths)
-            # Compare parsed paths, not raw tag text: extract_media() accepts spaced and quoted forms.
-            restated = {os.path.expanduser(path) for path, _ in BasePlatformAdapter.extract_media(final_response)[0]}
-            tts_audio = {os.path.expanduser(tag[len("MEDIA:"):]) for tag in tags
-                         if os.path.splitext(tag)[1].lower() in _AUDIO_EXTS}
-            restated_tts = has_voice_directive and bool(restated & tts_audio)
-            return "[[audio_as_voice]]\n" + final_response if restated_tts else final_response
+        from gateway.platforms.base import _managed_media_delivery, has_media_selection
+        from gateway.run_media_append import _collect_auto_append_media_tags, restore_missing_voice_directive
+        messages = result.get("messages", [])
+        has_media = has_media_selection(final_response)
+        if has_media and not _managed_media_delivery():
+            return restore_missing_voice_directive(
+                final_response, messages, history_offset=len(agent_history), history_media_paths=history_media_paths,
+            )
         # Scan tool results for MEDIA:<path> tags that need to be delivered as native audio/file
         # attachments. The TTS tool embeds MEDIA: tags in its JSON response, but the model's final text
         # reply usually doesn't include them. We collect unique tags from tool results and append any that
@@ -1476,16 +1467,21 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # fallback branch taken when mid-run context compression shrinks the message list below the original
         # history length, preserving the compression-safe behaviour of #160.
         media_tags, has_voice_directive = _collect_auto_append_media_tags(
-            result.get("messages", []), history_offset=len(agent_history), history_media_paths=history_media_paths,
+            messages, history_offset=len(agent_history), history_media_paths=history_media_paths,
         )
         if _managed_media_delivery():
             from gateway.media_repair import tool_produced_media_paths
 
             result["delivery_producers"] = tool_produced_media_paths(
                 media_tags, result.get("messages") or [], len(agent_history))
-        if not media_tags or "MEDIA:" in final_response:
+        if has_media:
+            return restore_missing_voice_directive(
+                final_response, messages, history_offset=len(agent_history), history_media_paths=history_media_paths,
+            )
+        if not media_tags:
             return final_response
-        unique_tags = (["[[audio_as_voice]]"] if has_voice_directive else []) + list(dict.fromkeys(media_tags))
+        add_voice = has_voice_directive and "[[as_document]]" not in final_response and "[[audio_as_voice]]" not in final_response
+        unique_tags = (["[[audio_as_voice]]"] if add_voice else []) + list(dict.fromkeys(media_tags))
         return final_response + "\n" + "\n".join(unique_tags)
 
     def run_sync(self):
