@@ -474,9 +474,10 @@ def execute_job_for_event(
     return _execute_job_now(job, extra_prompt=extra_prompt)
 
 
-def _latest_job_output_excerpt(job_id: str, max_chars: int = 2000, *, execution_id=None) -> Optional[str]:
-    """Excerpt of the job's most recent saved output file for the background completion
-    block (parent sees what the job produced). Never raises."""
+def _latest_job_output_excerpt(job_id: str, max_chars: int = 2000, *, execution_id) -> Optional[str]:
+    """Read a completion excerpt only while its execution still owns the latest report."""
+    if not execution_id:
+        return None
     try:
         from cron.jobs import get_cron_output_dir
 
@@ -488,9 +489,8 @@ def _latest_job_output_excerpt(job_id: str, max_chars: int = 2000, *, execution_
         if not text:
             return None
         # Check after reading: a newer run may already own the latest file.
-        if execution_id:
-            if (latest_execution(job_id) or {}).get("id") != execution_id:
-                return None
+        if (latest_execution(job_id) or {}).get("id") != execution_id:
+            return None
         if len(text) > max_chars:
             path = to_agent_visible_cache_path(str(files[-1]), host_spill=True)
             text = text[:max_chars] + f"\n… (truncated; full output: {path or 'unavailable in this sandbox'})"
@@ -581,7 +581,9 @@ def _manual_run_completion(
     # A queued run can finish before the drain replaces the previous run's verification.
     excerpt = None
     if not deliver or deliver == "local":
-        excerpt = _latest_job_output_excerpt(job_id)
+        # A failed dispatch can leave the previous run's file in place.
+        if res.get("success"):
+            excerpt = _latest_job_output_excerpt(job_id, execution_id=execution_id)
     elif (execution_id and refreshed.get("last_delivery_reached_none")
           and refreshed.get("last_delivery_reached_none_execution_id") == execution_id):
         excerpt = _latest_job_output_excerpt(job_id, execution_id=execution_id)
