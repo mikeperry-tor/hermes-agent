@@ -23,7 +23,7 @@ from agent.subagents.child_run import (
     _attach_child, _close_child, _detach_child, _fabricated_entry, _register_child, _signal_child_stop,
 )
 from agent.subagents.config import _get_max_async_children
-from agent.subagents.live_log import show_transcript_paths
+from agent.subagents.live_log import visible_transcript_path
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, _safe_progress, describe_subagent_failure,
     format_batch_tag,
@@ -77,6 +77,14 @@ class _Batch:
     def unit_key(self) -> tuple:
         """This unit's identity inside the call's wave gate (its fail-fast scope): its task indexes."""
         return tuple(i for i, _, _ in self.children)
+
+    def transcript(self, index: int) -> str | None:
+        # Only writers retain the original task indexes when a log cannot be created.
+        if isinstance(index, int) and 0 <= index < len(self.live_writers):
+            writer = self.live_writers[index]
+            if writer is not None:
+                return visible_transcript_path(writer.path)
+        return None
 
     def owner_kwargs(self) -> dict[str, Any]:
         """Steer/stop authority of the originating session, passed to every child run."""
@@ -297,8 +305,7 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
             # group is already cancelling the rest, so its own result is about to land instead.
             with _quiet("task failure notice failed", exc_info=True):
                 from agent.subagents.background import push_task_failure_notice
-                _i = entry.get("task_index", -1)
-                _live = batch.live_paths[_i] if isinstance(_i, int) and 0 <= _i < len(batch.live_paths) else None
+                _live = batch.transcript(entry.get("task_index", -1))
                 push_task_failure_notice(
                     batch.unit_id, {**entry, **({"live_transcript": _live} if _live else {})}, n_tasks=n_tasks)
 
@@ -358,9 +365,6 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     record (retention pruning happens on future dispatches). ``withdrawn``: children a stop already released while
     the unit waited in its call's lane (never run; a single-child unit is withdrawn whole instead)."""
     from agent.subagents.live_log import update_manifest_statuses
-    if batch.live_paths and not show_transcript_paths():
-        # Suppress paths for early notices and final results, retaining the host writers.
-        batch = replace(batch, live_paths=[])
     results: list = []
     if batch.waves is not None and batch.refused:  # one result message: every refusal is in this group
         batch.waves.seed_refused(batch.unit_key, batch.refused)
@@ -386,8 +390,8 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
         if isinstance(_idx, int) and 0 <= _idx < len(batch.live_writers) and batch.live_writers[_idx] is not None:
             with _quiet("Live transcript finalize failed", exc_info=True):
                 batch.live_writers[_idx].finalize(entry)
-            if _idx < len(batch.live_paths):
-                entry["live_transcript"] = _visible_live_path(batch.live_paths[_idx])
+            if path := batch.transcript(_idx):
+                entry["live_transcript"] = path
     if batch.refused:
         results.extend(batch.refused)
         results.sort(key=lambda r: r["task_index"])
@@ -407,7 +411,7 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     process_notes = [line for entry in results for line in _process_accounting_lines(entry)]
     if process_notes:
         combined["process_notes"] = process_notes
-    unit_paths = [_visible_live_path(batch.live_paths[i]) for (i, _, _) in batch.children if i < len(batch.live_paths)]
+    unit_paths = [path for i, _, _ in batch.children if (path := batch.transcript(i))]
     if unit_paths:
         combined["live_transcripts"] = unit_paths
     if batch.group is not None:
@@ -442,12 +446,6 @@ def _never_started_unit(batch: _Batch, why: str, status: str = "error") -> dict:
     if batch.group is not None:
         combined["group"] = batch.group
     return combined
-
-def _visible_live_path(path: str) -> str:
-    from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- lazy to avoid agent -> terminal_backends import cycle
-
-    return to_agent_visible_cache_path(path) or path
-
 
 _SYNC_FALLBACK_NOTES = {
     "no_async": (
@@ -586,8 +584,8 @@ _BACKGROUND_NOTES = {
         "of different groups can start out of task order); each unit's results are listed in task order."
     ),
     "live_transcripts_hint": (
-        "Each subagent streams a human-readable transcript of its operations to the file listed above (append-only, "
-        "one per task). Read or `tail -f` these paths at any time to watch a child work while it runs."
+        "Read the listed files for available task transcripts. Some tasks may have no file, "
+        "and synced copies can lag behind a running child."
     ),
 }
 
@@ -615,8 +613,8 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
     if batch.waves is not None and batch.waves.queues:
         payload["max_running"] = batch.waves.limit
         payload["queue_note"] = _BACKGROUND_NOTES["queued"].format(limit=batch.waves.limit)
-    if batch.live_paths and show_transcript_paths():
-        payload["live_transcripts"] = [_visible_live_path(p) for p in batch.live_paths]
+    if paths := [path for i, _, _ in running if (path := batch.transcript(i))]:
+        payload["live_transcripts"] = paths
         payload["live_transcripts_hint"] = _BACKGROUND_NOTES["live_transcripts_hint"]
     return payload
 
