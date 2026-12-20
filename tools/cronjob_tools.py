@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 
@@ -474,25 +475,19 @@ def execute_job_for_event(
     return _execute_job_now(job, extra_prompt=extra_prompt)
 
 
-def _latest_job_output_excerpt(job_id: str, max_chars: int = 2000, *, execution_id) -> Optional[str]:
-    """Read a completion excerpt only while its execution still owns the latest report."""
-    if not execution_id:
+def _latest_job_output_excerpt(job_id: str, max_chars: int = 2000, *, execution_id, report: Optional[Path]) -> Optional[str]:
+    """Quote only the file returned by this run. Local timestamps cannot identify a report."""
+    if not execution_id or report is None:
         return None
     try:
-        from cron.jobs import get_cron_output_dir
-
-        out_dir = get_cron_output_dir() / job_id
-        files = sorted(out_dir.glob("*.md"))
-        if not files:
-            return None
-        text = files[-1].read_text(encoding="utf-8-sig", errors="replace").strip()
+        text = report.read_text(encoding="utf-8-sig", errors="replace").strip()
         if not text:
             return None
         # Check after reading: a newer run may already own the latest file.
         if (latest_execution(job_id) or {}).get("id") != execution_id:
             return None
         if len(text) > max_chars:
-            path = to_agent_visible_cache_path(str(files[-1]), host_spill=True)
+            path = to_agent_visible_cache_path(str(report), host_spill=True)
             text = text[:max_chars] + f"\n… (truncated; full output: {path or 'unavailable in this sandbox'})"
         return text
     except Exception:
@@ -561,7 +556,7 @@ def _run_session_usage(job_id: str, execution_id: Optional[str]) -> dict[str, An
 
 def _manual_run_completion(
     res: dict[str, Any], job_id: str, job_name: str, deliver: str, started_at: float,
-    execution_id: Optional[str] = None) -> dict[str, Any]:
+    execution_id: Optional[str] = None, report: Optional[Path] = None) -> dict[str, Any]:
     """Async-delegation completion block for a finished background manual run. Model and API
     calls come from the run's own session; without one they are omitted, never guessed."""
     duration = round(time.time() - started_at, 2)
@@ -583,10 +578,10 @@ def _manual_run_completion(
     if not deliver or deliver == "local":
         # A failed dispatch can leave the previous run's file in place.
         if res.get("success"):
-            excerpt = _latest_job_output_excerpt(job_id, execution_id=execution_id)
+            excerpt = _latest_job_output_excerpt(job_id, execution_id=execution_id, report=report)
     elif (execution_id and refreshed.get("last_delivery_reached_none")
           and refreshed.get("last_delivery_reached_none_execution_id") == execution_id):
-        excerpt = _latest_job_output_excerpt(job_id, execution_id=execution_id)
+        excerpt = _latest_job_output_excerpt(job_id, execution_id=execution_id, report=report)
     if excerpt:
         lines += ["--- JOB OUTPUT ---", excerpt]
     return {
@@ -675,9 +670,10 @@ def _try_dispatch_background_run(
 
     def _runner() -> dict[str, Any]:
         res = _run_claimed_job(claimed_job, extra_prompt=extra_prompt)
-        # run_one_job stamps the fire's ledger id onto this claimed snapshot.
+        # The scheduler returns the execution ID and the saved report on the claimed snapshot.
+        snapshot = claimed_job or {}
         return _manual_run_completion(res, job_id, job_name, deliver, started_at,
-                                      (claimed_job or {}).get("execution_id"))
+                                      snapshot.get("execution_id"), snapshot.get("_saved_report"))
 
     dispatch = dispatch_async_delegation(
         goal=f"Manual run of cron job '{job_name}' ({job_id})",

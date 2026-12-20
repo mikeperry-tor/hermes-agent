@@ -41,7 +41,7 @@ def test_manual_run_waits_for_its_own_failed_delivery_before_echoing(monkeypatch
 
     def summary():
         return _manual_run_completion({"success": True}, job["id"], "nightly", deliver, 0.0,
-                                      job["execution_id"])["summary"]
+                                      job["execution_id"], job.get("_saved_report"))["summary"]
 
     pending = summary()
     assert "THE REPORT" not in pending
@@ -179,8 +179,11 @@ def test_local_completion_only_quotes_its_own_saved_run(monkeypatch):
 
     def summary(execution_id, success=True):
         return _manual_run_completion({"success": success}, job["id"], "nightly", "local", 0.0,
-                                      execution_id)["summary"]
+                                      execution_id, job.get("_saved_report"))["summary"]
 
+    # An older report can sort last after a clock or timezone change.
+    other = jobs.get_cron_output_dir() / job["id"] / "2099-11-01_01-50-00.md"
+    other.write_text("EARLIER REPORT")
     assert "FIRST REPORT" in summary(job["execution_id"])
     assert "JOB OUTPUT" not in summary(None)
     next_run = executions.create_execution(job["id"], source="manual")

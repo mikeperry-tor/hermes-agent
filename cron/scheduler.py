@@ -2620,6 +2620,7 @@ def run_one_job(
     # Every gateway path (built-in scheduler, external providers, and direct
     # API fires) crosses this seam.  Ensure the detached worker has a durable
     # attempt to adopt before any launch can occur.
+    job.pop("_saved_report", None)
     if not job.get("execution_id"):
         execution = create_execution(
             job["id"], source="direct", scheduled_instant=job.get("_scheduled_instant"))
@@ -2868,6 +2869,7 @@ class _RunDelivery:
     incident_acked: bool = False
     failure_incident_id: Optional[str] = None
     side_effect_ownership_lost: bool = False
+    report: Optional[Path] = None
 
 
 def _save_compose_deliver(
@@ -2881,7 +2883,7 @@ def _save_compose_deliver(
         if not owns_output:
             raise _FireClaimLostDuringSideEffect
         # remove_job() already deleted this job's output dir; saving would re-create an orphan.
-        output_file = (
+        d.report = output_file = (
             None if self_removal_delivery_allowed(job["id"])
             else save_job_output(job["id"], output))
     if verbose and output_file is not None:
@@ -3086,6 +3088,7 @@ def _run_one_job_body(
     if not execution_id:
         execution_id = create_execution(
             job["id"], source="direct", scheduled_instant=job.get("_scheduled_instant"))["id"]
+    claimed_job = job
     job = dict(job, execution_id=execution_id)
     # The execution id is resolved BEFORE the fence so ``hermes cron cancel`` can join the same
     # cancel seam: the marker it writes is polled by whichever process owns this attempt.
@@ -3176,6 +3179,7 @@ def _run_one_job_body(
             _save_compose_deliver(
                 d, fence, final_response, output, adapters=adapters, loop=loop, verbose=verbose,
                 execution_token=execution_token)
+            claimed_job["_saved_report"] = d.report
         except _FireClaimLostDuringSideEffect:
             d.side_effect_ownership_lost = True
         finally:

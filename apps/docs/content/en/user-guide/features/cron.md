@@ -1491,7 +1491,8 @@ outcome — success/failure, delivery target and next scheduled run — re-enter
 the conversation as a new message when the run finishes. The output excerpt is
 available for successful `deliver: local` jobs and runs whose delivery failed
 on every target. Hermes omits the excerpt when another execution takes over
-or it cannot identify the run. This keeps another run's report and output
+or the scheduler does not return a saved report path, including runs handed
+off to an external worker. This keeps another run's report and output
 already sent to a chat out of the conversation that requested the run.
 The agent (and you) can keep working in the meantime, and a job that is
 already mid-run is refused with "already running" instead of double-firing.
