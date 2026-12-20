@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import subprocess
 from pathlib import Path
 from typing import Any, Optional
 
@@ -116,29 +117,39 @@ def _signed_out(ws: WebSocket, info: dict) -> bool:
     return False
 
 
-def _dial_sandbox(profile_home: Path):
-    """The sandbox relay Popen for ``profile_home``'s screen, or None when the screen is gateway-hosted. Runs
-    under the profile's whole scope (home, secrets, terminal policy), the one every ``display.*`` RPC gets:
-    with the home alone the sandbox was looked up under the launch process's terminal settings, missed the
-    container ``display.start`` registered, and the viewer stayed black. Blocking (config reads, ``docker
-    inspect``, a re-attach), so the caller runs it off the event loop."""
+def _rfb_sandbox(profile_home: Path):
+    """Resolve the sandbox owning ``profile_home``'s screen under the profile's runtime scope, or
+    ``(None, None)`` when the screen is gateway-hosted."""
     from agent.runtime_scope import bind_profile_scope
-    from bots.desktop import runtime as _bd_runtime
+    from bots.desktop import placement, runtime, sandbox_host
+
     with bind_profile_scope(profile_home, hydrate_secrets=False):
-        return _bd_runtime.open_rfb_stream() if _bd_runtime.sandbox_screen_running() else None
+        where = runtime.observation_placement()
+        if where.where == placement.REFUSED:
+            raise OSError(where.reason)
+        if where.where == placement.GATEWAY:
+            return None, None
+        env = runtime._owned_sandbox_env()
+        if env is None:
+            raise OSError("The terminal executor's screen is not running")
+        sandbox_host._user_for(env)  # Prime the exec user lookup before returning to the event loop.
+        return env, runtime._profile_name()
 
 
 async def _open_rfb(profile_home: Path):
     """``(reader, writer, relay)`` for THIS profile's Xvnc. Gateway-hosted screen: its unix socket. Screen inside
     the terminal backend: a ``docker exec`` / ``ssh`` relay whose stdio IS the RFB stream (``relay`` is that
     Popen; None for a socket). Raises OSError / RuntimeError when nothing is reachable."""
-    relay = await asyncio.to_thread(_dial_sandbox, profile_home)  # to_thread copies the context
-    if relay is None:
+    from bots.desktop import runtime
+
+    env, profile = await asyncio.to_thread(_rfb_sandbox, profile_home)
+    if env is None:
         sock = profile_home / "bot-desktop" / "rfb.sock"
         if not sock.exists():
             raise OSError("rfb.sock missing")
         reader, writer = await asyncio.open_unix_connection(str(sock))
         return reader, writer, None
+    relay = runtime.open_rfb_stream(env, profile)
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), relay.stdout)
@@ -162,7 +173,7 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     viewer_id = str(info.get("viewer_id") or info.get("user_id") or "viewer")
     try:
         reader, writer, relay = await _open_rfb(Path(profile_home))
-    except (OSError, RuntimeError, TerminalPolicyUnavailable) as exc:
+    except (OSError, RuntimeError, subprocess.SubprocessError, TerminalPolicyUnavailable) as exc:
         # An unreachable sandbox is "screen is gone" (4001), never an unhandled error: that dropped the
         # socket (1006), left the pane black with nothing logged, and the mobile viewer reconnecting forever.
         _log.warning("display ws: cannot reach RFB endpoint for %s: %s", profile_home, exc)

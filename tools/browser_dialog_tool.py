@@ -71,6 +71,13 @@ def browser_dialog(
     task_id: Optional[str] = None,
 ) -> str:
     """Respond to a pending dialog on the active task's CDP supervisor."""
+    from bots.desktop.placement import executor_only  # health: allow PLC0415 -- keep tool discovery lean until browser_dialog runs
+
+    try:
+        if executor_only():
+            return json.dumps({"success": False, "error": "The deployment does not allow direct CDP dialog commands"})
+    except RuntimeError as exc:
+        return json.dumps({"success": False, "error": str(exc)})
     supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
     if supervisor is None:
         return json.dumps({
