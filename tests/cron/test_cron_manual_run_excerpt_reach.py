@@ -55,6 +55,25 @@ def test_manual_run_waits_for_its_own_failed_delivery_before_echoing(monkeypatch
     assert "JOB OUTPUT" not in summary()
 
 
+def test_manual_run_resolves_report_from_execution_ledger_without_in_memory_path(monkeypatch):
+    from cron import executions, jobs, scheduler
+
+    job = jobs.create_job(prompt="report", schedule="every 1h", deliver="local")
+    assert job is not None
+    monkeypatch.setattr(scheduler, "run_job", lambda *a, **kw: (True, "LEDGER REPORT", "LEDGER REPORT", None))
+    assert scheduler.run_one_job(job)
+
+    # External-worker runs finish in a child process and do not populate claimed_job["_saved_report"].
+    summary = _manual_run_completion({"success": True}, job["id"], "nightly", "local", 0.0,
+                                     job["execution_id"], None)["summary"]
+    assert "LEDGER REPORT" in summary
+    executions.create_execution(job["id"], source="manual")
+    jobs.save_job_output(job["id"], "NEWER REPORT")
+    stale = _manual_run_completion({"success": True}, job["id"], "nightly", "local", 0.0,
+                                   job["execution_id"], None)["summary"]
+    assert "JOB OUTPUT" not in stale
+
+
 def _run_and_complete(deliver):
     job = {"id": "j1", "name": "nightly", "deliver": deliver, "execution_id": "run1",
            "origin": {"platform": "telegram", "chat_id": GOOD}}
