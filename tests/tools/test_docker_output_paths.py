@@ -42,7 +42,8 @@ def test_binary_resource(backend, tmp_path, monkeypatch, flow):
     if backend == 'session':
         assert 'unavailable in this sandbox' in text and 'read_file' not in text and path.name not in text
     else:
-        assert f'MCP resource saved to {path}' in text and 'read_file or terminal tools' in text
+        root = {'ssh': '~/.hermes', 'persistent': '/root/.hermes'}.get(backend, str(tmp_path))
+        assert f'MCP resource saved to {root}/cache/documents/{path.name}' in text and 'read_file or terminal tools' in text
 
 
 def test_foreground_overflow(backend, tmp_path, monkeypatch):
@@ -80,3 +81,37 @@ def test_manual_job_completion(backend, monkeypatch):
         assert path.name not in summary and 'unavailable in this sandbox' in summary
     else:
         assert f'full output: {path}' in summary
+
+
+@pytest.mark.parametrize('enabled', [True, False])
+def test_ssh_model_media_keeps_native_image_and_plugin_host_files(tmp_path, monkeypatch, enabled):
+    from tools.mcp import schema
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setenv('TERMINAL_ENV', 'ssh')
+    monkeypatch.setenv('TERMINAL_SSH_SYNC_FILES', str(enabled))
+    image = str(tmp_path / 'cache/images/demo.png')
+    audio = str(tmp_path / 'cache/audio/speech.wav')
+    monkeypatch.setattr(handlers, '_cache_mcp_image_block', lambda block: f'MEDIA:{image}' if block.type == 'image' else '')
+    monkeypatch.setattr(handlers, '_cache_mcp_audio_block', lambda block: f'MEDIA:{audio}' if block.type == 'audio' else '')
+    result = SimpleNamespace(content=[SimpleNamespace(type='image'), SimpleNamespace(type='audio'),
+                                      SimpleNamespace(text='MEDIA:/unrelated.png')])
+    paths = []
+    model = handlers._render_call_tool_result(result, 'demo', paths, for_model=True)
+    assert paths == [image] and 'MEDIA:/unrelated.png' in model
+    assert str(tmp_path) not in model
+    if enabled:
+        assert 'MEDIA:~/.hermes/cache/images/demo.png' in model
+        assert 'MEDIA:~/.hermes/cache/audio/speech.wav' in model
+    else:
+        assert 'unavailable in this sandbox' in model and '~/.hermes' not in model
+    direct = handlers._render_call_tool_result(result, 'demo')
+    assert image in direct and audio in direct
+
+    monkeypatch.setattr('tools.vision_tools._should_use_native_vision_fast_path', lambda: True)
+    monkeypatch.setattr('tools.vision_tools_history_budget.repeat_refusal', lambda url: False)
+    monkeypatch.setattr(schema, '_mcp_native_image_part',
+                        lambda path: ({'image_url': {'url': 'data:example'}}, 'scaled'))
+    native = schema._mcp_result_with_native_images(model, paths)
+    assert native['_multimodal'] and 'scaled' in native['content'][1]['text']
+    assert str(tmp_path) not in str(native)
