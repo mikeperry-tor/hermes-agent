@@ -1695,8 +1695,9 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         )
     if contexts:
         if any(mode in _UNATTENDED_LLM_MODES for _, mode in contexts):
+            script = code if isinstance(code, str) else code()
             return _unattended_smart_gate(
-                _EXECUTE_CODE_GATE, command=f"execute_code <<'PY'\n{code}\nPY",
+                gate_spec, command=f"{tool} <<'PY'\n{script}\nPY",
                 description=description, pattern_key=pattern_key, pattern_keys=[pattern_key],
                 session_key=get_current_session_key(),
             )
