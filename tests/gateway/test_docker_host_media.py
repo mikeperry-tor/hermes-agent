@@ -71,8 +71,8 @@ async def test_readable_media_after_failed_move(two_homes, monkeypatch, mode, ki
     if kind == 'document':
         assert 'sample content' in text and 'included below' in text and name in text
     if kind in ('document', 'voice'):
-        assert (str(path) in text) == (mode != 'session')
-        assert ('unavailable in this sandbox' in text) == (mode == 'session')
+        assert (str(path) in text) == (mode not in ('session', 'ssh'))
+        assert ('unavailable in this sandbox' in text) == (mode in ('session', 'ssh'))
 
 
 @pytest.mark.asyncio
@@ -100,8 +100,16 @@ async def test_cloud_attachment_notes(tmp_path, monkeypatch, mode, kind, mime):
     text = await runner._prepare_profile_scoped_inbound_message_text(
         event=event, source=event.source, history=[], session_key='key')
     assert text
-    if mode == 'session':
+    if mode in ('session', 'ssh'):
         assert path not in text and 'unavailable in this sandbox' in text and 'terminal tool' not in text
         assert path not in _build_media_placeholder(event)
     else:
         assert f'saved at: {path}' in text and path in _build_media_placeholder(event)
+
+
+def test_ssh_placeholder_preserves_external_url(monkeypatch):
+    monkeypatch.setenv('TERMINAL_ENV', 'ssh')
+    url = 'https://example.org/clip.mp4'
+    event = MessageEvent(text='', source=None, message_type=MessageType.VIDEO,
+                         media_urls=[url], media_types=['video/mp4'])
+    assert _build_media_placeholder(event) == f'[User sent a video: {url}]'
