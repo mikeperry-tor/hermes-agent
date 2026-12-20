@@ -36,6 +36,11 @@ Convert text to speech with eleven providers:
 
 ### Platform Delivery
 
+The gateway recognizes `MEDIA:` in replies regardless of capitalization. When
+a reply names attachments, the gateway keeps that selection. It restores voice
+delivery only when every selected audio file comes from voice-compatible speech
+in the current turn. Use `[[as_document]]` to request files instead.
+
 | Platform | Delivery | Format |
 |----------|----------|--------|
 | Telegram | Voice bubble (plays inline) | Opus `.ogg` |
