@@ -522,3 +522,44 @@ def test_refresh_unselects_old_generation_when_free_space_is_unavailable(install
         "stamp": "stale", "extras": ["all", "fal", "messaging"],
     }
     assert cache.is_dir()
+
+
+def test_refresh_skips_unsupported_baked_extras_for_current_platform(install, monkeypatch):
+    import pm.client
+    import pm.extras
+    import pm.install
+    from pm.environments import runtime_facts_path
+    from pm.lock import Facts
+    from pm.recovery import refresh_dependencies
+
+    root, store = install
+    (root / "pyproject.toml").write_text(PYPROJECT + "neutts=[]\n", encoding="utf-8")
+    Facts(store / "facts.json").record_state("venv", "stamp:all,messaging,neutts", ["all", "messaging", "neutts"])
+    Facts(runtime_facts_path(root)).record_state("venv", "lazy", ["all", "fal"])
+    calls = []
+    monkeypatch.setattr(pm.extras, "extra_supported", lambda extra, **kwargs: extra != "neutts")
+    monkeypatch.setattr(pm.client, "sync_venv", lambda extras=None, **kwargs: calls.append((extras, kwargs)))
+    monkeypatch.setattr(pm.install, "venv_is_current", lambda **kwargs: True)
+
+    assert refresh_dependencies(root) == "restored messaging"
+    assert calls == [(["messaging"], {"explicit": True, "automatic": ["messaging"]})]
+
+
+def test_refresh_reuses_image_when_only_unsupported_baked_extra_differs(install, monkeypatch):
+    import pm.client
+    import pm.extras
+    import pm.install
+    from pm.environments import runtime_facts_path
+    from pm.lock import Facts
+    from pm.recovery import refresh_dependencies
+
+    root, store = install
+    (root / "pyproject.toml").write_text(PYPROJECT + "neutts=[]\n", encoding="utf-8")
+    Facts(store / "facts.json").record_state("venv", "stamp:all,messaging,neutts", ["all", "messaging", "neutts"])
+    Facts(runtime_facts_path(root)).record_state("venv", "previous-image", ["all", "messaging"])
+    monkeypatch.setattr(pm.extras, "extra_supported", lambda extra, **kwargs: extra != "neutts")
+    monkeypatch.setattr(pm.client, "sync_venv", lambda *a, **k: pytest.fail("image reuse should not rebuild"))
+    monkeypatch.setattr(pm.install, "venv_is_current", lambda **kwargs: False)
+
+    assert refresh_dependencies(root) == "image"
+    assert Facts(runtime_facts_path(root)).get("venv") is None
