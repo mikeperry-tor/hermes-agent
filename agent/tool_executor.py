@@ -113,11 +113,11 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
     file_path = function_args.get("path", "")
     if not file_path:
         return
+    from agent.checkpoints.manager import CheckpointManager
     from agent.file_safety import is_nt_namespace_path
-    from terminal_backends.workspace_paths import _resolve_path_for_task, container_backend_for_task
-
-    if container_backend_for_task(effective_task_id or "default") is not None:
-        return  # container paths: nothing to checkpoint on the host
+    from terminal_backends.workspace_paths import _resolve_path_for_task
+    if CheckpointManager.unsupported_backend_reason(effective_task_id or "default"):
+        return
 
     # Resolving an NT-namespace path is itself the NTLM-leak trigger; leave the
     # tool's raw-string guard to refuse it without a checkpoint stat.
@@ -1048,8 +1048,8 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
         elif function_name == "terminal":
             command = function_args.get("command", "")
             if _is_destructive_command(command):
-                from terminal_backends.workspace_paths import container_backend_for_task
-                if container_backend_for_task(effective_task_id or "default") is None:
+                from agent.checkpoints.manager import CheckpointManager
+                if not CheckpointManager.unsupported_backend_reason(effective_task_id or "default"):
                     from agent.runtime_cwd import scope_terminal_cwd
                     cwd = function_args.get("workdir") or scope_terminal_cwd() or os.getcwd()
                     agent._checkpoint_mgr.ensure_checkpoint(cwd, f"before terminal: {command[:60]}")
@@ -1107,6 +1107,7 @@ def _commit_tool_result(
     if not (blocked or is_error):
         function_result = observe_onboarding_result(agent, function_name, function_args, function_result)
     if observed:
+        mutation_result = function_result
         if not blocked:
             function_result = (guardrail or agent._append_guardrail_observation)(
                 function_name, function_args, function_result, failed=is_error, tool_call_id=tool_call_id)
@@ -1116,9 +1117,7 @@ def _commit_tool_result(
             logger.info("tool %s completed (%.2fs, %d chars)", function_name, tool_duration, success_log_chars)
         if not blocked:
             try:
-                agent._record_file_mutation_result(
-                    function_name, function_args, function_result, is_error, task_id=effective_task_id,
-                )
+                agent._record_file_mutation_result(function_name, function_args, mutation_result, is_error, task_id=effective_task_id)
             except Exception as _ver_err:
                 logging.debug("file-mutation verifier record failed: %s", _ver_err)
         if agent.verbose_logging:
@@ -1965,7 +1964,7 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
 def plan_tool_execution(agent, tool_calls, effective_task_id: str) -> list[tuple]:
     active_env = get_active_env(effective_task_id)
     cwd = Path(active_env.cwd) if active_env is not None and active_env.cwd else None
-    return _plan_tool_batch_segments(tool_calls, agent=agent, execution_cwd=cwd)
+    return _plan_tool_batch_segments(tool_calls, agent=agent, execution_cwd=cwd, task_id=effective_task_id)
 
 
 def execute_tool_calls_segmented(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, segments=None) -> None:
