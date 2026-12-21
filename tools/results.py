@@ -1088,11 +1088,11 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     scope = _session_scope()
     if env is None and scope.docker_session_isolated:
         return _inline_truncated(preview, tool_name, content)
+    # Always persist host-side first: cache/spillover is the single canonical home.
+    host_path = _write_to_spillover(persisted_content, filename)
     # A direct write to the SSH temp directory would still transfer the full result.
     if scope.env_type.strip().lower() == "ssh" and not _tenv_bool("TERMINAL_SSH_SYNC_FILES", "true"):
         return _inline_truncated(preview, tool_name, content)
-    # Always persist host-side first: cache/spillover is the single canonical home.
-    host_path = _write_to_spillover(persisted_content, filename)
     host_side = _is_host_side_env(env)
     if host_side and host_path is not None:
         return _persisted(host_path)
