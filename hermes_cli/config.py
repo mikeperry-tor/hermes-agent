@@ -205,7 +205,7 @@ _EXTRA_ENV_KEYS = frozenset({
     "QQ_ALLOWED_USERS", "QQ_GROUP_ALLOWED_USERS", "QQ_ALLOW_ALL_USERS", "QQ_MARKDOWN_SUPPORT",
     "QQ_STT_API_KEY", "QQ_STT_BASE_URL", "QQ_STT_MODEL",
     "IRC_SERVER", "IRC_PORT", "IRC_NICKNAME", "IRC_CHANNEL", "IRC_USE_TLS", "IRC_SERVER_PASSWORD",
-    "IRC_NICKSERV_PASSWORD", "TERMINAL_ENV", "TERMINAL_SSH_KEY", "TERMINAL_SSH_PORT",
+    "IRC_NICKSERV_PASSWORD", "TERMINAL_ENV", "TERMINAL_SSH_KEY", "TERMINAL_SSH_PORT", "TERMINAL_SSH_CONFIG",
     # Deprecated (replaced by display.tool_progress) but STILL READ by the gateway as a
     # back-compat fallback. The boolean HERMES_TOOL_PROGRESS variant is unsupported (its only
     # consumer, the v3->4 migration, is below the v12 support floor); doctor flags it as ignored.
@@ -2459,21 +2459,21 @@ def save_env_value_secure(key: str, value: str) -> dict[str, Any]:
 
 
 def reload_env() -> int:
-    """Re-read .env into os.environ (returns the change count); drop a removed var Hermes knows, unless unreadable."""
+    """Reload the profile dotenv, preserving managed and launch-supplied values, and count changes."""
     from hermes_cli.config_env_routing import loaded_plugin_env
-    from hermes_cli.env_loader import _reapply_terminal_config_bridge, disown_launch_value, dotenv_unreadable, launch_supplied, publish_env_changes
-    env_vars, before = {process_env_key(key): value for key, value in load_env().items()}, dict(os.environ)
+    from hermes_cli.env_loader import _reapply_terminal_config_bridge, disown_launch_value, dotenv_unreadable, launch_supplied, managed_env_claims, publish_env_changes
+    env_vars, managed_claims, before = {process_env_key(key): value for key, value in load_env().items()}, {process_env_key(key) for key in managed_env_claims()}, dict(os.environ)
     known = set() if dotenv_unreadable(get_env_path()) else set(OPTIONAL_ENV_VARS) | _EXTRA_ENV_KEYS | loaded_plugin_env()
-    dropped = {key for key in set(map(process_env_key, known)) - env_vars.keys()  # keep launch-only / launch-supplied keys
+    dropped = {key for key in set(map(process_env_key, known)) - env_vars.keys() - managed_claims  # keep launch-only, launch-supplied, and managed keys
                if key in before and not is_launch_only_env_key(key) and not launch_supplied(key)}
     staged = {key: value for key, value in before.items() if key not in dropped}
-    for key in (k for k in env_vars if not is_launch_only_env_key(k)):  # launch-only: never from .env (#135200)
+    for key in (k for k in env_vars if k not in managed_claims and not is_launch_only_env_key(k)):  # launch-only: never from .env (#135200)
         disown_launch_value(key)  # .env names it, even at the launch value: deleting the line drops it
         staged[key] = env_vars[key]
     # config.yaml owns terminal.* (as in load_hermes_dotenv): settle it in the staged env before publishing, so no
     # concurrent terminal lookup sees a dropped or stale backend mid-reload. No-op for a routed home.
     _reapply_terminal_config_bridge(get_hermes_home(), env=staged)
-    return publish_env_changes(before, staged, set(env_vars))  # net changes, config.yaml terminal settings included
+    return publish_env_changes(before, staged, set(env_vars) - managed_claims)  # net changes, config.yaml terminal settings included
 
 
 def _scoped_environ_get(key: str) -> Optional[str]:
