@@ -200,6 +200,7 @@ def refresh_dependencies(project_root: Path) -> str:
     from hermes_cli.runtime_state import runtime_lock
     from pm.client import sync_venv
     from pm.environments import runtime_facts_path
+    from pm.extras import extra_supported
     from pm.install import venv_is_current
     from pm.lock import Facts
     from pm.paths import repo_root
@@ -210,11 +211,12 @@ def refresh_dependencies(project_root: Path) -> str:
     if not runtime_facts_path(root).is_file():
         return "base"
     missing = _baseline_gaps(root)
+    sync_missing = [extra for extra in missing if extra_supported(extra, importable=lambda _: False)]
     # Everything past the recorded selection's own validity ends in the fallback when it raises
     # (plugin discovery reads every enabled manifest): escaping here would leave the previous
     # image's generation selected under the new code.
     try:
-        if not missing and venv_is_current(project_root=root):
+        if not sync_missing and venv_is_current(project_root=root):
             return "current"
         if _image_covers_selection(root, missing):
             _select_image_environment(root)
@@ -225,8 +227,8 @@ def refresh_dependencies(project_root: Path) -> str:
         else:
             with contextlib.redirect_stdout(sys.stderr):
                 # The image's baseline, not a user request: it never undoes a `--without`.
-                sync_venv(missing or None, explicit=True, automatic=missing)
-            return f"restored {', '.join(missing)}" if missing else "rebuilt"
+                sync_venv(sync_missing or None, explicit=True, automatic=sync_missing)
+            return f"restored {', '.join(sync_missing)}" if sync_missing else "rebuilt"
     except Exception as exc:
         print(f"dependency refresh failed: {exc}", file=sys.stderr)
     with runtime_lock(root, timeout=None):
@@ -239,5 +241,5 @@ def refresh_dependencies(project_root: Path) -> str:
         # Never the recorded stamp: nothing built for this selection is selected any more, and a
         # stamp that still matches would read the image environment as current for good once
         # the cause clears (a plain restart whose plugin check raised).
-        facts.record_state("venv", "stale", recorded + [extra for extra in missing if extra not in recorded])
+        facts.record_state("venv", "stale", recorded + [extra for extra in sync_missing if extra not in recorded])
     return "fallback"
