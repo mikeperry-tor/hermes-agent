@@ -22,6 +22,7 @@ import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 import { isVoiceStatusQuestion, isVoiceStopCommand, withoutStatusQuestions } from '@/lib/voice-stop-word'
 import type { BusyInputMode } from '@/store/busy-input-mode'
 import { notify, notifyError } from '@/store/notifications'
+import { $capSpokenRepliesEnabled, $voiceSpokenAcksEnabled } from '@/store/voice-prefs'
 import type { VoicePrompts } from '@/store/voice-prompts'
 import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
 
@@ -1403,7 +1404,13 @@ export function useVoiceLiveConversation({
 
       const note = progressNoteRef.current
 
-      if (!hasReply && !prompt && ledger.empty && progressCadenceRef.current.due(now, floorRef.current.quietFor(now), note)) {
+      if (
+        $voiceSpokenAcksEnabled.get() &&
+        !hasReply &&
+        !prompt &&
+        ledger.empty &&
+        progressCadenceRef.current.due(now, floorRef.current.quietFor(now), note)
+      ) {
         progressCadenceRef.current.said(now, note)
         session.progress(delegationId, note)
       }
@@ -1446,7 +1453,10 @@ export function useVoiceLiveConversation({
 
       // A long answer: its start is spoken, the rest stays in the chat (closed by wrapUp below).
       // A stopped reply (Desktop Stop) has nothing more to say: it settles as any other does.
-      const capped = capSpokenReply(stopped ? '' : response.text, { streaming: !final })
+      const spokenReplyText = stopped ? '' : response.text
+      const capped = $capSpokenRepliesEnabled.get()
+        ? capSpokenReply(spokenReplyText, { streaming: !final })
+        : { ask: '', cut: false, options: [], remainingItems: 0, text: spokenReplyText }
       const unsaid = ledger.unsaid(
         replyHandOff(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut }, final)
       )
