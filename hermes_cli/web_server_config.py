@@ -147,6 +147,14 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         "type": "boolean",
         "description": "The live voice greets you when a call connects",
     },
+    "voice.spoken_acks": {
+        "type": "boolean",
+        "description": "Speak short acknowledgements and progress updates while a voice turn is working",
+    },
+    "voice.cap_spoken_replies": {
+        "type": "boolean",
+        "description": "Shorten long spoken replies and point to the chat for the rest",
+    },
     "voice.gpt_live.auth": _select(
         "GPT-Live runs on: auto (ChatGPT sign-in first, then the OpenAI API key), subscription, or api_key",
         *AUTH_MODES),

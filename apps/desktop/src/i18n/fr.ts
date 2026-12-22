@@ -1347,6 +1347,8 @@ export const frOverrides = {
       voice: {
         instructions: 'Instructions vocales',
         conciseResponses: 'Réponses parlées courtes',
+        spokenAcks: 'Confirmations vocales',
+        capSpokenReplies: 'Limiter les longues réponses parlées',
         maxRecordingSeconds: "Durée maximale d'enregistrement",
         autoTts: 'Lire les réponses à haute voix',
         voiceChatMode: 'Type d’appel',
@@ -1552,6 +1554,8 @@ export const frOverrides = {
       voice: {
         instructions: 'Comment Hermes doit vous parler dans chaque conversation vocale, avec vos propres mots (langue, niveau de détail, prononciation). Envoyées avec chaque tour parlé et ajoutées à la personnalité GPT-Live ; les messages tapés ne les voient jamais.',
         conciseResponses: 'Demande quelques phrases courtes et faciles à dire (sans tableaux ni blocs de code) quand la réponse sera lue à voix haute. Désactivez pour traiter la dictée comme une saisie au clavier.',
+        spokenAcks: 'Prononce de courtes confirmations (« Un instant. », « Je m’en occupe. ») et des points d’avancement pendant qu’un tour vocal attend le modèle ou les outils.',
+        capSpokenReplies: 'Ne lit que le début des longues réponses parlées et renvoie au chat pour la suite.',
         autoTts: "Lit automatiquement les réponses de l'assistant à voix haute.",
         voiceChatMode:
           'chained : reconnaissance vocale → Hermes → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1.1) écoute et parle, et confie chaque vraie demande à Hermes — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Fonctionne avec votre connexion ChatGPT ou une clé API OpenAI (avec la clé, la couche vocale est facturée 0,05 $ par minute) ; les comptes ci-dessous choisissent lequel. En mode Auto, gpt-live utilise d’abord la connexion, puis la clé, et en dernier vos crédits Nous (compte Nous avec accès payant, facturés à la seconde), y compris quand les autres ne peuvent pas prendre l’appel.',

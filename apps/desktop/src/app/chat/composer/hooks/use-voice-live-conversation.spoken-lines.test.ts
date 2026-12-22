@@ -14,7 +14,7 @@ const transport = vi.hoisted(() => ({
   /** The transport's window: every fragment as it arrives (empty unless a test fills it). */
   context: [] as LiveTranscriptFragment[],
   handlers: [] as VoiceLiveHandlers[],
-  sessions: [] as { speak: ReturnType<typeof vi.fn> }[]
+  sessions: [] as { progress: ReturnType<typeof vi.fn>; speak: ReturnType<typeof vi.fn>; wrapUp: ReturnType<typeof vi.fn> }[]
 }))
 
 vi.mock('@/lib/voice-live', async importOriginal => {
@@ -509,6 +509,33 @@ describe('Review: a filed exchange never drops request words', () => {
     await wait(3_000)
 
     expect(onSubmit.mock.calls.map(call => call[0])).toEqual(['Look up the weather in Tokyo right now'])
+  })
+
+  it('defaults off spoken progress and spoken reply capping for live voice delegations', async () => {
+    const { handlers, hook, session, turn, wait } = await liveCall(() => () => {})
+
+    act(() => {
+      handlers.onDelegation('d1', [heard('Compare three tents', 1, 0)])
+    })
+    hook.rerender({ busy: true })
+    await wait(20_000)
+    expect(session.progress).not.toHaveBeenCalled()
+
+    const fullList = [
+      'I compared three tents for you.',
+      '1. REI Half Dome at 229 dollars.',
+      '2. Big Agnes at 449 dollars.',
+      '3. Nemo Dagger at 399 dollars.'
+    ].join('\n')
+
+    turn.reply = { bubbles: [{ correction: 0, id: 'a1', text: fullList }], corrections: 0, id: 'a1', pending: false, text: fullList }
+    hook.rerender({ busy: false })
+    await wait(2_000)
+
+    const spoken = session.speak.mock.calls.map(([, text]) => String(text)).join(' ')
+    expect(spoken).toContain('Big Agnes at 449 dollars.')
+    expect(spoken).toContain('Nemo Dagger at 399 dollars.')
+    expect(session.wrapUp).not.toHaveBeenCalled()
   })
 })
 

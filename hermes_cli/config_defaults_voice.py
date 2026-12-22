@@ -97,6 +97,12 @@ VOICE_DEFAULTS = {
     "client_direct": True,
     # Brief, speakable reply guidance on spoken voice turns (agent/voice_turn_route.py).
     "concise_responses": True,
+    # Speak short acknowledgements ("One moment.", "Working on it.") and progress updates while a
+    # Desktop/WebUI voice turn is waiting on the model or tools.
+    "spoken_acks": False,
+    # Cap long spoken replies in Desktop/WebUI voice conversations (60 words, first list item, or
+    # intro before tables/code) and append "The full answer is in the chat."
+    "cap_spoken_replies": False,
     # Your own words for every voice conversation (language, tone, pace): added to each spoken turn
     # (chained mode) and to the GPT-Live persona. Typed turns never see them.
     "instructions": "",

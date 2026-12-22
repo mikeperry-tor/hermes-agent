@@ -64,3 +64,15 @@ def test_unset_stt_provider_adds_no_schema_field(monkeypatch):
     monkeypatch.setattr(_cfg_mod, "load_config", dict)
 
     assert "stt.provider" not in _web_server_config._schema_with_dynamic_provider_options()
+
+
+def test_voice_conversation_options_default_off_and_expose_boolean_schema(monkeypatch):
+    from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
+
+    monkeypatch.setattr(_cfg_mod, "load_config", dict)
+    fields = _web_server_config._schema_with_dynamic_provider_options()
+
+    for key in ("spoken_acks", "cap_spoken_replies"):
+        assert VOICE_DEFAULTS[key] is False
+        assert fields[f"voice.{key}"]["type"] == "boolean"
+        assert fields[f"voice.{key}"]["description"]

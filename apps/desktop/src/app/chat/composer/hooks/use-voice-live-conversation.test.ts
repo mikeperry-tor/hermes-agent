@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { en } from '@/i18n/en'
 import { chunkForCommentary, toLiveHistory, type VoiceLiveHandlers } from '@/lib/voice-live'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { $capSpokenRepliesEnabled, $voiceSpokenAcksEnabled } from '@/store/voice-prefs'
 
 import { delegationPrompt } from './live-voice-prompt'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
@@ -828,6 +829,8 @@ describe('Live voice while Hermes works', () => {
     vi.useFakeTimers()
   })
   afterEach(() => {
+    $voiceSpokenAcksEnabled.set(false)
+    $capSpokenRepliesEnabled.set(false)
     cleanup()
     vi.useRealTimers()
   })
@@ -909,6 +912,7 @@ describe('Live voice while Hermes works', () => {
   })
 
   it('a long silent task gets one spoken progress line at 12 s, then none before 52 s on the same status, never over the user', async () => {
+    $voiceSpokenAcksEnabled.set(true)
     const turn: Turn = { reply: null, tool: { args: { query: 'Hacker News top stories' }, name: 'web_search' } }
     const { handlers, session, wait } = await delegating(turn)
 
@@ -1767,6 +1771,7 @@ describe('Live voice while Hermes works', () => {
   })
 
   it('a long list answer: the intro and first item are spoken, then the voice closes it and points to the chat', async () => {
+    $capSpokenRepliesEnabled.set(true)
     const turn: Turn = { reply: null, tool: null }
     const { hook, session, wait } = await delegating(turn)
     const intro = 'I compared the five tents you asked about.'
@@ -1786,6 +1791,7 @@ describe('Live voice while Hermes works', () => {
   })
 
   it('a long answer that asks the user to pick ends on its question, said word for word', async () => {
+    $capSpokenRepliesEnabled.set(true)
     const turn: Turn = { reply: null, tool: null }
     const { hook, session, wait } = await delegating(turn)
 

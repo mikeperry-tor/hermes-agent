@@ -12,12 +12,16 @@ import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import {
   $bargeInEnabled,
   $bargeInThresholdMultiplier,
+  $capSpokenRepliesEnabled,
   $voiceSilenceMs,
+  $voiceSpokenAcksEnabled,
   $voiceStopPhrase,
   $voiceStopPhraseConfig,
   applyBargeInEnabledFromConfig,
   applyBargeInThresholdFromConfig,
+  applyCapSpokenRepliesFromConfig,
   applyVoiceSilenceMsFromConfig,
+  applyVoiceSpokenAcksFromConfig,
   applyVoiceStopPhraseFromConfig
 } from './voice-prefs'
 
@@ -218,6 +222,45 @@ describe('applyBargeInEnabledFromConfig', () => {
 
     applyBargeInEnabledFromConfig(null)
     expect($bargeInEnabled.get()).toBe(true)
+  })
+})
+
+describe('applyVoiceSpokenAcksFromConfig', () => {
+  it('enables only on explicit true and defaults to false', () => {
+    applyVoiceSpokenAcksFromConfig({ voice: { spoken_acks: true } })
+    expect($voiceSpokenAcksEnabled.get()).toBe(true)
+
+    for (const voice of [undefined, {}, { spoken_acks: false }, { spoken_acks: null }, { spoken_acks: 'yes' }, { spoken_acks: 1 }]) {
+      applyVoiceSpokenAcksFromConfig({ voice: { spoken_acks: true } })
+      applyVoiceSpokenAcksFromConfig({ voice })
+      expect($voiceSpokenAcksEnabled.get()).toBe(false)
+    }
+
+    applyVoiceSpokenAcksFromConfig(null)
+    expect($voiceSpokenAcksEnabled.get()).toBe(false)
+  })
+})
+
+describe('applyCapSpokenRepliesFromConfig', () => {
+  it('enables only on explicit true and defaults to false', () => {
+    applyCapSpokenRepliesFromConfig({ voice: { cap_spoken_replies: true } })
+    expect($capSpokenRepliesEnabled.get()).toBe(true)
+
+    for (const voice of [
+      undefined,
+      {},
+      { cap_spoken_replies: false },
+      { cap_spoken_replies: null },
+      { cap_spoken_replies: 'yes' },
+      { cap_spoken_replies: 1 }
+    ]) {
+      applyCapSpokenRepliesFromConfig({ voice: { cap_spoken_replies: true } })
+      applyCapSpokenRepliesFromConfig({ voice })
+      expect($capSpokenRepliesEnabled.get()).toBe(false)
+    }
+
+    applyCapSpokenRepliesFromConfig(null)
+    expect($capSpokenRepliesEnabled.get()).toBe(false)
   })
 })
 

@@ -236,6 +236,24 @@ export function applyThinkingSoundFromConfig(
   $thinkingSoundEnabled.set(config?.voice?.thinking_sound !== false)
 }
 
+// `voice.spoken_acks` — spoken acknowledgements ("One moment.", "Working on it.")
+// and periodic progress updates while a voice turn waits on the model or tools.
+export const $voiceSpokenAcksEnabled = atom<boolean>(false)
+
+/** Seed the spoken-acknowledgement gate from a loaded config payload. */
+export function applyVoiceSpokenAcksFromConfig(config: ConfigPayload) {
+  $voiceSpokenAcksEnabled.set(voiceValue(config, 'spoken_acks') === true)
+}
+
+// `voice.cap_spoken_replies` — cap long spoken replies (60 words, first list
+// item, or intro before tables/code) and append "The full answer is in the chat."
+export const $capSpokenRepliesEnabled = atom<boolean>(false)
+
+/** Seed the spoken-reply-cap gate from a loaded config payload. */
+export function applyCapSpokenRepliesFromConfig(config: ConfigPayload) {
+  $capSpokenRepliesEnabled.set(voiceValue(config, 'cap_spoken_replies') === true)
+}
+
 /** Persist even an unchanged value, so migrating false is also one-time. */
 export async function setAutoSpeakReplies(enabled: boolean): Promise<void> {
   storeAutoSpeak(enabled, false)

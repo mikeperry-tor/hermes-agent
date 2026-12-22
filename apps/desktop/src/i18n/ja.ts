@@ -874,6 +874,8 @@ export const jaOverrides = {
       voice: {
         instructions: '音声の指示',
         conciseResponses: '短い音声応答',
+        spokenAcks: '音声による相づちと経過報告',
+        capSpokenReplies: '長い音声応答を途中で区切る',
         maxRecordingSeconds: '最大録音時間',
         autoTts: '応答を読み上げる',
         greeting: '接続時にあいさつ',
@@ -1073,6 +1075,8 @@ export const jaOverrides = {
       voice: {
         instructions: 'すべての音声会話で Hermes にどう話してほしいかを自分の言葉で書きます（言語、詳しさ、読み方）。音声のターンごとに送られ、GPT-Live のペルソナにも追加されます。入力したメッセージには付きません。',
         conciseResponses: '応答が読み上げられるとき、短く話しやすい文（表やコードブロックなし）で答えるよう求めます。オフにすると音声入力をキーボード入力と同じに扱います。',
+        spokenAcks: '音声ターンでモデルやツールの処理待ち中に、短い応答（「少々お待ちください。」など）や経過を声で伝えます。',
+        capSpokenReplies: '長い音声応答は冒頭だけを読み上げ、残りはチャットにあると案内します。',
         autoTts: 'アシスタントの応答を自動で読み上げます。',
         greeting: '通話がつながるとすぐ、ライブ音声が短くあいさつします（「何をしましょうか？」）。',
         grokLive: {
