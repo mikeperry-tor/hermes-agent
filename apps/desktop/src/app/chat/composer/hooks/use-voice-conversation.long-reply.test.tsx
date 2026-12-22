@@ -3,7 +3,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $autoSpeakReplies } from '@/store/voice-prefs'
+import { $autoSpeakReplies, $capSpokenRepliesEnabled } from '@/store/voice-prefs'
 
 import type { MicRecording } from './use-mic-recorder'
 import { useVoiceConversation } from './use-voice-conversation'
@@ -92,6 +92,7 @@ const spoken = () => mocks.playSpeechText.mock.calls.map(([text]) => text).join(
 
 beforeEach(() => {
   $autoSpeakReplies.set(true)
+  $capSpokenRepliesEnabled.set(true)
   vi.clearAllMocks()
   tool = null
   reply = null
@@ -99,6 +100,7 @@ beforeEach(() => {
 
 afterEach(() => {
   $autoSpeakReplies.set(false)
+  $capSpokenRepliesEnabled.set(false)
   cleanup()
 })
 
@@ -137,5 +139,26 @@ describe('useVoiceConversation long replies', () => {
     expect(spoken().trimEnd().endsWith('The full answer is in the chat. Which one would you like to choose?')).toBe(
       true
     )
+  })
+
+  it('speaks the full list answer when spoken reply capping is disabled', async () => {
+    $capSpokenRepliesEnabled.set(false)
+    const hook = await thinkingTurn()
+
+    reply = {
+      id: 'a1',
+      pending: false,
+      text: [
+        'I compared three tents for you.',
+        '1. REI Half Dome at 229 dollars.',
+        '2. Big Agnes at 449 dollars.',
+        '3. Nemo Dagger at 399 dollars.'
+      ].join('\n')
+    }
+    hook.rerender({ busy: false })
+
+    await waitFor(() => expect(spoken()).toContain('Nemo Dagger'))
+    expect(spoken()).toContain('Big Agnes')
+    expect(spoken()).not.toContain('The full answer is in the chat.')
   })
 })
