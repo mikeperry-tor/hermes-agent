@@ -60,4 +60,27 @@ describe('replySentences', () => {
   it('holds the trailing paragraph back while it streams mid-sentence', () => {
     expect(replySentences('Madrid is cool.\n\nParis is', streaming)).toEqual(['Madrid is cool.'])
   })
+
+  it('strips multiline fenced code blocks with blank lines while preserving subsequent prose', () => {
+    const partial = 'Here is the example.\n\n```python\na = 1\n\nprint(42)'
+    const complete = `${partial}\n\`\`\`\n\nThe result is forty two.`
+
+    expect(replySentences(partial, streaming)).toEqual(['Here is the example.'])
+    expect(replySentences(complete, sealed)).toEqual(['Here is the example.', 'The result is forty two.'])
+  })
+
+  it('handles mid-line backticks, 4-backtick nested fences, tilde fences, and inline triple-backtick spans', () => {
+    const midLine =
+      'Here is the parser.\n\n```python\nmarker = "```"\nprint("Hello world.")\n```\n\nThe result is forty two.'
+    const nested =
+      'Here is the example.\n\n````markdown\n```python\nprint("Hello world.")\n```\n````\n\nThe result is forty two.'
+    const tilde =
+      'Here is the example.\n\n~~~python\na = 1\n\nprint("Hello world.")\n~~~\n\nThe result is forty two.'
+
+    expect(replySentences(midLine, sealed)).toEqual(['Here is the parser.', 'The result is forty two.'])
+    expect(replySentences(nested, sealed)).toEqual(['Here is the example.', 'The result is forty two.'])
+    expect(replySentences(tilde, sealed)).toEqual(['Here is the example.', 'The result is forty two.'])
+    expect(replySentences('Use ```foo``` in your config.', sealed)).toEqual(['Use foo in your config.'])
+    expect(replySentences('Use ```foo', streaming)).toEqual([])
+  })
 })
