@@ -431,7 +431,7 @@ def stream_tts_to_speaker(
                 delta = text_queue.get(timeout=0.5)
             except queue.Empty:
                 delta = ""  # idle producer: flush a long buffer instead of sitting on it
-                sentences = chunker.flush() if len(chunker.buf) > 100 else ()
+                sentences = chunker.flush() if len(chunker.buf) > 100 and not chunker.has_open_block() else ()
             else:
                 sentences = chunker.flush() if delta is None else chunker.feed(delta)
             for sentence in sentences:

@@ -72,6 +72,12 @@ def take_speech_interrupted() -> bool:
 SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.!?])(?:\s|\n)|(?:\n\n)")
 # Reasoning tags come from the one canonical list (agent.think_scrubber), matched case-insensitively,
 # so feed() and flush() strip/cut exactly the tags every other reasoning-hiding surface does.
+from speech.synthesis.text_normalize import (
+    _FENCE_PARTIAL_OPEN_RE,
+    fenced_code_ranges,
+    strip_fenced_code_blocks,
+)
+
 _THINK_NAMES = "|".join(re.escape(name) for name in THINK_TAG_NAMES)
 _THINK_BLOCK_RE = re.compile(rf"<({_THINK_NAMES})[\s>].*?</\1>", flags=re.DOTALL | re.IGNORECASE)
 _THINK_OPEN_RE = re.compile(rf"<(?:{_THINK_NAMES})(?=[\s>]|$)", flags=re.IGNORECASE)
@@ -80,7 +86,8 @@ _THINK_OPEN_RE = re.compile(rf"<(?:{_THINK_NAMES})(?=[\s>]|$)", flags=re.IGNOREC
 class SentenceChunker:
     """Incremental sentence cutter for LLM token deltas, shared by the speaker pipeline and the
     speak-stream WebSocket so every surface cuts speech identically. Strips ``<think>`` blocks (even
-    split across deltas) and merges fragments shorter than *min_len* into the following sentence."""
+    split across deltas), keeps CommonMark fenced code blocks intact across splits, and merges
+    fragments shorter than *min_len* into the following sentence."""
 
     def __init__(self, min_len: int = 20):
         self.min_len = min_len
@@ -96,21 +103,33 @@ class SentenceChunker:
         except (AttributeError, TypeError, ValueError):  # non-mapping / non-numeric → default
             return cls()
 
+    def has_open_block(self) -> bool:
+        """True while the buffer holds an unclosed ``<think>`` tag, open code fence, or partial opening fence."""
+        if _THINK_OPEN_RE.search(self.buf):
+            return True
+        _, open_fence = fenced_code_ranges(self.buf)
+        return open_fence is not None or bool(_FENCE_PARTIAL_OPEN_RE.search(self.buf))
+
     def feed(self, delta: str) -> list[str]:
         """Absorb *delta*; return every complete sentence now ready to speak."""
         self.buf = _THINK_BLOCK_RE.sub("", self.buf + delta)
         if _THINK_OPEN_RE.search(self.buf):
             return []  # open think tag — the closing tag may arrive next delta
+        fences, _ = fenced_code_ranges(self.buf)
         out: list[str] = []
-        start = 0  # skip boundaries that would leave the head too short
-        while m := SENTENCE_BOUNDARY_RE.search(self.buf, start):
-            head = self.buf[: m.end()]
-            if len(head.strip()) < self.min_len:
-                start = m.end()
+        start = 0
+        cursor = 0  # skip boundaries inside code fences or that leave the head too short
+        while m := SENTENCE_BOUNDARY_RE.search(self.buf, cursor):
+            cursor = m.end()
+            if any(lo <= m.start() < hi for lo, hi in fences):
+                continue
+            head = self.buf[start:cursor]
+            if len(strip_fenced_code_blocks(head, " ").strip()) < self.min_len:
                 continue
             out.append(head)
-            self.buf = self.buf[m.end():]
-            start = 0
+            start = cursor
+        if start:
+            self.buf = self.buf[start:]
         return out
 
     def flush(self) -> list[str]:
@@ -118,6 +137,9 @@ class SentenceChunker:
         tail, self.buf = _THINK_BLOCK_RE.sub("", self.buf), ""
         if m := _THINK_OPEN_RE.search(tail):
             tail = tail[: m.start()]  # unterminated reasoning block: never speak it
+        _, open_fence = fenced_code_ranges(tail)
+        if open_fence is not None:
+            tail = tail[:open_fence]  # unterminated code block: never speak it
         tail = tail.strip()
         return [tail] if tail else []
 
