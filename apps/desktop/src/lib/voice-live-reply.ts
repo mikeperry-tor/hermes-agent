@@ -1,4 +1,4 @@
-import { sanitizeTextForSpeech } from './speech-text'
+import { sanitizeTextForSpeech, stripFencedCodeBlocks } from './speech-text'
 import { SENTENCE_END_CHARS } from './voice-reply-length'
 
 /**
@@ -24,7 +24,9 @@ export interface ReplyState {
  *  Only the trailing paragraph may still be streaming: its last sentence waits for the turn to stop
  *  and for its end, and an unpunctuated ending is spoken once the turn is sealed. */
 export function replySentences(text: string, { final, sealed }: ReplyState): string[] {
-  const paragraphs = text.split(/\n{2,}/)
+  // Remove fenced code blocks before paragraph splitting so blank lines inside a
+  // fence never split the block into spoken code plus a swallowed prose tail.
+  const paragraphs = stripFencedCodeBlocks(text, '\n\n').split(/\n{2,}/)
   const last = paragraphs.length - 1
 
   return paragraphs.flatMap((paragraph, index) => {

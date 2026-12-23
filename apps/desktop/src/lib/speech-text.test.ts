@@ -283,6 +283,52 @@ describe('IncrementalSpeechSentenceBuffer', () => {
     ])
     expect(buffer.flush()).toEqual(['And a tail'])
   })
+
+  it('keeps multiline fenced code blocks intact across deltas so code is stripped and trailing prose is spoken', () => {
+    const buffer = new IncrementalSpeechSentenceBuffer()
+    const chunks = [
+      ...buffer.append('Here is the example.\n\n```python\n# First sentence inside code.\n\n'),
+      ...buffer.append('print(42)\n```\n\nThe result is forty two.'),
+      ...buffer.flush()
+    ]
+
+    const spoken = chunks.map(sanitizeTextForSpeech).filter(Boolean).join(' ')
+    expect(spoken).toBe('Here is the example. The result is forty two.')
+  })
+
+  it('never speaks an unclosed trailing fenced code block on flush', () => {
+    const buffer = new IncrementalSpeechSentenceBuffer()
+    const chunks = [
+      ...buffer.append('Here is a complete opening sentence.\n```python\n# Comment.\nprint(42)'),
+      ...buffer.flush()
+    ]
+
+    const spoken = chunks.map(sanitizeTextForSpeech).filter(Boolean).join(' ')
+    expect(spoken).toBe('Here is a complete opening sentence.')
+  })
+
+  it('handles mid-line backticks inside code, 4-backtick nested fences, and tilde fences', () => {
+    const cases = [
+      'Here is the parser.\n\n```python\nmarker = "```"\nprint("Hello world.")\n```\n\nThe result is forty two.',
+      'Here is the parser.\n\n````markdown\n```python\nprint("Hello world.")\n```\n````\n\nThe result is forty two.',
+      'Here is the parser.\n\n~~~python\n# Inside tilde fence.\nprint("Hello world.")\n~~~\n\nThe result is forty two.'
+    ]
+
+    for (const raw of cases) {
+      const buffer = new IncrementalSpeechSentenceBuffer()
+      const mid = Math.floor(raw.length / 2)
+      const chunks = [...buffer.append(raw.slice(0, mid)), ...buffer.append(raw.slice(mid)), ...buffer.flush()]
+      const spoken = chunks.map(sanitizeTextForSpeech).filter(Boolean).join(' ')
+
+      expect(spoken).toBe('Here is the parser. The result is forty two.')
+    }
+  })
+
+  it('does not let a preceding code block inflate the min-sentence floor for an abbreviation', () => {
+    const { sentences } = cutSentences('```python\n# more than twenty-four characters of code\n```\ne.g. it continues', false)
+
+    expect(sentences).toEqual([])
+  })
 })
 
 describe('cutSpeechChunks', () => {
@@ -298,5 +344,16 @@ describe('cutSpeechChunks', () => {
     // Not later chunks, and never inside a number.
     expect(cutSpeechChunks('Right now in Lisbon, it is about', false, 20, false).sentences).toEqual([])
     expect(cutSpeechChunks('About 1,000 people live in that town', false, 20, true).sentences).toEqual([])
+  })
+
+  it('never splits a first clause inside a fenced code block', () => {
+    const raw = '```python\nalpha, beta, gamma, delta = 1, 2, 3, 4\n```\nThe result is forty two.'
+    const { rest, sentences } = cutSpeechChunks(raw, false, 20, true)
+
+    expect(sentences).toEqual([])
+    expect(rest).toBe(raw)
+    expect(cutSpeechChunks(raw, true, 20, true).sentences.map(sanitizeTextForSpeech)).toEqual([
+      'The result is forty two.'
+    ])
   })
 })

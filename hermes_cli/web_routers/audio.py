@@ -787,7 +787,7 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                 except queue.Empty:
                     idle_polls += 1
                     buffered = chunker.buf.strip()
-                    if not buffered or ("<think" in chunker.buf and "</think>" not in chunker.buf):
+                    if not buffered or chunker.has_open_block():
                         continue
                     if buffered.endswith((".", "!", "?", "…", ":")) or idle_polls >= idle_polls_before_force_flush:
                         yield from chunker.flush()

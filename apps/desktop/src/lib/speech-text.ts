@@ -1,7 +1,71 @@
 const EMOJI_RE = /(?:[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]|[\u{FE0F}\u{200D}]|[\u{E0020}-\u{E007F}])+/gu
 
-const FENCED_CODE_RE = /```[\s\S]*?(?:```|$)/g
-const INLINE_CODE_RE = /`([^`]+)`/g
+const FENCE_OPEN_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)(`{3,}|~{3,})([^\n]*)$/
+const FENCE_CLOSE_LINE_RE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*\r?$/
+const INLINE_CODE_RE = /(`+)([^`]+?)\1/g
+
+/** `[start, end)` spans of CommonMark fenced code blocks (3+ `` ` `` or `~` at line start; an unclosed fence spans to end-of-text). */
+function fencedCodeRanges(text: string): [number, number][] {
+  const ranges: [number, number][] = []
+  let fence: null | { char: string; len: number; start: number } = null
+
+  for (let lineStart = 0; ;) {
+    const newline = text.indexOf('\n', lineStart)
+    const lineEnd = newline === -1 ? text.length : newline
+    const line = text.slice(lineStart, lineEnd)
+
+    if (!fence) {
+      const open = line.match(FENCE_OPEN_LINE_RE)
+
+      // A backtick fence cannot have another backtick in its info string (that's inline code).
+      if (open && !(open[2][0] === '`' && open[3].includes('`'))) {
+        fence = { char: open[2][0], len: open[2].length, start: lineStart + open[1].length }
+      }
+    } else {
+      const close = line.match(FENCE_CLOSE_LINE_RE)
+
+      if (close && close[1][0] === fence.char && close[1].length >= fence.len) {
+        ranges.push([fence.start, lineEnd])
+        fence = null
+      }
+    }
+
+    if (newline === -1) {
+      break
+    }
+
+    lineStart = newline + 1
+  }
+
+  if (fence) {
+    ranges.push([fence.start, text.length])
+  }
+
+  return ranges
+}
+
+function inFencedCode(ranges: readonly [number, number][], index: number): boolean {
+  return ranges.some(([start, end]) => index >= start && index < end)
+}
+
+/** Remove CommonMark fenced code blocks (closed or unclosed trailing) before paragraph/sentence splitting. */
+export function stripFencedCodeBlocks(text: string, replacement = ''): string {
+  const ranges = fencedCodeRanges(text)
+
+  if (ranges.length === 0) {
+    return text
+  }
+
+  let out = ''
+  let cursor = 0
+
+  for (const [start, end] of ranges) {
+    out += text.slice(cursor, start) + replacement
+    cursor = end
+  }
+
+  return out + text.slice(cursor)
+}
 const MARKDOWN_LINK_RE = /\[([^\]]+)\]\(([^)]+)\)/g
 const PARAGRAPH_BREAK_RE = /[ \t]*\n{2,}[ \t]*/g
 const PUNCTUATED_PARAGRAPH_BREAK_RE = /([.!?])([*_~`>"'’”)}\]]*)[ \t]*\n{2,}[ \t]*/g
@@ -265,6 +329,7 @@ export function cutSentences(
   // tts.streaming.min_len when the backend sends it (a 5–7 char CJK opener is a
   // whole clause); the historical 24 for older backends without the key.
   const minChars = minSentenceChars ?? MIN_SENTENCE_CHARS
+  const fences = fencedCodeRanges(buffer)
   const sentences: string[] = []
   let rest = buffer
   let start = 0
@@ -274,14 +339,17 @@ export function cutSentences(
   let match = SENTENCE_CUT_RE.exec(buffer)
 
   while (match) {
-    const end = match.index + match[0].length
-    const candidate = buffer.slice(start, end).trim()
+    if (!inFencedCode(fences, match.index)) {
+      const end = match.index + match[0].length
+      const candidate = buffer.slice(start, end).trim()
 
-    // Too-short fragments ("e.g. ", "1. ") stay buffered so we don't fire a
-    // provider call per abbreviation — unless a later boundary extends them.
-    if (candidate.length >= minChars) {
-      sentences.push(candidate)
-      start = end
+      // Too-short fragments ("e.g. ", "1. ") stay buffered so we don't fire a
+      // provider call per abbreviation — unless a later boundary extends them.
+      // Measure prose outside any preceding fenced block so stripped code does not inflate the floor.
+      if (stripFencedCodeBlocks(candidate).trim().length >= minChars) {
+        sentences.push(candidate)
+        start = end
+      }
     }
 
     match = SENTENCE_CUT_RE.exec(buffer)
@@ -325,13 +393,20 @@ export function cutSpeechChunks(
     return cut
   }
 
+  const fences = fencedCodeRanges(buffer)
+
   CLAUSE_CUT_RE.lastIndex = 0
 
   for (let match = CLAUSE_CUT_RE.exec(buffer); match; match = CLAUSE_CUT_RE.exec(buffer)) {
+    if (inFencedCode(fences, match.index)) {
+      continue
+    }
+
     const end = match.index + match[0].length
     const clause = buffer.slice(0, end).trim()
+    const spokenClause = stripFencedCodeBlocks(clause).trim()
 
-    if (clause.length >= FIRST_CLAUSE_MIN_CHARS && clause.split(/\s+/).length >= FIRST_CLAUSE_MIN_WORDS) {
+    if (spokenClause.length >= FIRST_CLAUSE_MIN_CHARS && spokenClause.split(/\s+/).length >= FIRST_CLAUSE_MIN_WORDS) {
       const rest = cutSentences(buffer.slice(end), flush, minSentenceChars)
 
       return { sentences: [clause, ...rest.sentences], rest: rest.rest }
@@ -382,6 +457,10 @@ export function sanitizeTextForSpeech(text: string): string {
   // and the voice hangs on it. Closing early turns it into "the regex list.".
   const pre = withoutTables.replace(LINE_FINAL_COLON_RE, '.')
 
+  // Strip fenced code blocks BEFORE flattening line breaks so a blank line
+  // right after a closing fence does not become a stray leading ". ".
+  const withoutFences = stripFencedCodeBlocks(pre).trim()
+
   // Unspeakable tokens are silence, never a placeholder word: an English
   // "code block omitted" / "link" is wrong for every non-English voice.
   // Identifier-dense tokens (filenames, hashes, model IDs, paths — #119207)
@@ -389,11 +468,10 @@ export function sanitizeTextForSpeech(text: string): string {
   // are not double-processed, and AFTER URLs/MEDIA: tokens, which own
   // themselves.
   const withoutIdentifiers = pruneIdentifierTokens(
-    normalizeLineBreaks(pre)
-      .replace(FENCED_CODE_RE, '')
+    normalizeLineBreaks(withoutFences)
       .replace(THINKING_PREFIX_RE, ' ')
       .replace(MARKDOWN_LINK_RE, '$1')
-      .replace(INLINE_CODE_RE, '$1')
+      .replace(INLINE_CODE_RE, '$2')
       .replace(URL_RE, '')
       .replace(MEDIA_PATH_RE, '')
       .replace(EMOJI_RE, ' ')

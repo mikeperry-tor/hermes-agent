@@ -15,10 +15,16 @@ import re
 # "Weather." label.
 _HEAD = "\x00"
 
-_MD_CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
+_FENCE_OPEN_LINE_RE = re.compile(
+    r"^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)(`{3,}|~{3,})([^\n]*)$"
+)
+_FENCE_CLOSE_LINE_RE = re.compile(r"^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*\r?$")
+_FENCE_PARTIAL_OPEN_RE = re.compile(
+    r"(?:^|\n)[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*(?:`{1,2}|~{1,2})$"
+)
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:[^()]|\([^)]*\))*\)")
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\((?:[^()]|\([^)]*\))*\)")
-_MD_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+_MD_INLINE_CODE_RE = re.compile(r"(`+)([^`]+?)\1")
 _MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*", flags=re.DOTALL)
 _MD_UNDERSCORE_BOLD_RE = re.compile(r"__(.+?)__", flags=re.DOTALL)
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", flags=re.DOTALL)
@@ -56,17 +62,59 @@ _EMOJI_RE = re.compile(
 _VARIATION_SELECTOR_RE = re.compile("[︎️]")
 
 
+def fenced_code_ranges(text: str) -> tuple[list[tuple[int, int]], int | None]:
+    """Return CommonMark fenced code block ``(start, end)`` spans and any unclosed fence start."""
+    ranges: list[tuple[int, int]] = []
+    fence: tuple[str, int, int] | None = None
+    line_start = 0
+    while True:
+        newline = text.find("\n", line_start)
+        line_end = len(text) if newline == -1 else newline
+        line = text[line_start:line_end]
+        if fence is None:
+            open_match = _FENCE_OPEN_LINE_RE.match(line)
+            if open_match and not (open_match.group(2)[0] == "`" and "`" in open_match.group(3)):
+                fence = (open_match.group(2)[0], len(open_match.group(2)), line_start + len(open_match.group(1)))
+        else:
+            close_match = _FENCE_CLOSE_LINE_RE.match(line)
+            if close_match and close_match.group(1)[0] == fence[0] and len(close_match.group(1)) >= fence[1]:
+                ranges.append((fence[2], line_end))
+                fence = None
+        if newline == -1:
+            break
+        line_start = newline + 1
+    if fence is not None:
+        ranges.append((fence[2], len(text)))
+        return ranges, fence[2]
+    return ranges, None
+
+
+def strip_fenced_code_blocks(text: str, replacement: str = " ") -> str:
+    """Replace CommonMark fenced code blocks (closed or unclosed trailing) with *replacement*."""
+    ranges, _ = fenced_code_ranges(text)
+    if not ranges:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    for start, end in ranges:
+        parts.append(text[cursor:start])
+        parts.append(replacement)
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
 def strip_markdown_for_tts(text: str) -> str:
     """Strip Markdown/Telegram formatting while preserving readable words."""
     if not text:
         return ""
     text = html.unescape(str(text))
-    text = _MD_CODE_BLOCK_RE.sub(" ", text)
+    text = strip_fenced_code_blocks(text, " ")
     text = _MD_IMAGE_RE.sub(lambda m: f" {m.group(1)} " if m.group(1) else " ", text)
     text = _MD_LINK_RE.sub(r"\1", text)
     text = _URL_RE.sub("", text)
     text = _MEDIA_PATH_RE.sub(" ", text)
-    text = _MD_INLINE_CODE_RE.sub(r"\1", text)
+    text = _MD_INLINE_CODE_RE.sub(r"\2", text)
     text = _MD_BOLD_RE.sub(r"\1", text)
     text = _MD_UNDERSCORE_BOLD_RE.sub(r"\1", text)
     text = _MD_ITALIC_RE.sub(r"\1", text)
