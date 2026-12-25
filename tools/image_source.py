@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import os
 import re
 import stat
@@ -180,6 +181,28 @@ def _resolve_managed_media_cache_path(
     return None
 
 
+def _retained_input(path: str) -> Optional[Path]:
+    """Match a published gateway input in the active profile, including its SSH alias."""
+    if "/native-inputs/" not in path:
+        return None
+    from hermes_constants import get_hermes_dir, get_hermes_home  # health: allow PLC0415 -- lazy profile resolution
+
+    root = get_hermes_dir("cache/documents", "document_cache") / "native-inputs"
+    candidate = Path(path)
+    alias = Path("~/.hermes/cache/documents/native-inputs")  # health: allow HX001 -- remote SSH spelling
+    if candidate.parent.parent == alias:
+        candidate = root / candidate.parent.name / candidate.name
+    if candidate.parent.parent != root or not re.fullmatch(r"[0-9a-f]{64}", candidate.parent.name):
+        return None
+    try:
+        expected = get_hermes_home().resolve() / candidate.relative_to(get_hermes_home())
+        if candidate.resolve(strict=True) == expected and candidate.is_file():
+            return candidate
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
 def read_managed_media_path(path: str, *, permitted: tuple = ("image",), session_id: str = "") -> tuple[ResolvedImage, str]:
     """Read media from the selected SSH workspace, profile media cache, or session staging."""
     from pathlib import PurePosixPath  # health: allow PLC0415 -- scoped to managed SSH path resolution
@@ -200,13 +223,16 @@ def read_managed_media_path(path: str, *, permitted: tuple = ("image",), session
         except OSError as exc:
             raise SourceNotFound("The staged media is unavailable.", src=path, origin="file") from exc
         return _finalize(data, "", "file", path, permitted), path
-    cached = _resolve_managed_media_cache_path(path)
+    retained = _retained_input(path)
+    cached = retained or _resolve_managed_media_cache_path(path)
     if cached is not None:
         _guard_credential_read(cached, path)
         try:
             data = _read_host_bytes_bounded(cached, path, _MAX_INGEST_BYTES)
         except OSError as exc:
             raise SourceNotFound("The cached media is unavailable.", src=path, origin="file") from exc
+        if retained and hashlib.sha256(data).hexdigest() != retained.parent.name:
+            raise SourceNotFound("The retained media changed.", src=path, origin="file")
         return _finalize(data, "", "file", path, permitted), str(cached)
     if path.startswith("~"):
         raise SourceUnsafe("Use a path within the selected SSH workspace.", src=path, origin="container")

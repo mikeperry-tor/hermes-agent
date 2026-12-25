@@ -715,6 +715,8 @@ def _execute_remote(code: str, task_id: Optional[str], enabled_tools: Optional[l
             env, env_type = _get_or_create_env(effective_task_id)
             if managed_terminal is not None:
                 require_managed_python_executor(env, env_type, managed_terminal)
+                # The kernel and per-call launcher both hide Python source from the shell.
+                env.sync_attachment_paths(code)
             py_check = env.execute("command -v python3 >/dev/null 2>&1 && echo OK", cwd="/", timeout=15)
             if "OK" not in py_check.get("output", ""):
                 return _error_result(f"Python 3 is not available in the {env_type} terminal "

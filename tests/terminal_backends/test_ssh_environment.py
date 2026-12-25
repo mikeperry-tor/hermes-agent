@@ -566,3 +566,13 @@ def test_file_transport_skips_profile_bootstrap_and_passthrough(monkeypatch):
     assert env.cwd == "/"
     assert "-l" not in calls[0][0] and "SendEnv" not in " ".join(calls[0][0])
     assert calls[0][1] == "data"
+
+
+@pytest.mark.parametrize("path", ["attachments/chat/file", "cache/documents/native-inputs/hash/image", "images/file"])
+def test_warm_ssh_refreshes_attachment_before_command(_mock_ssh_runtime, monkeypatch, path):
+    env = SSHEnvironment(host="example.com", user="alice")
+    sync = _mock_ssh_runtime["sync_factory"].return_value.sync
+    sync.reset_mock()
+    monkeypatch.setattr(ssh_env, "_popen_bash", MagicMock())
+    env._run_bash(f"cat ~/.hermes/{path}")
+    sync.assert_called_once_with(force=True)
