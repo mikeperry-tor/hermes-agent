@@ -529,8 +529,10 @@ def _format_file_reference(ref: ContextReference, path: Path | PurePosixPath, te
         # block alone carries the message (same shape as the binary path) — a warning
         # would duplicate it in "--- Context Warnings ---".
         return None, _oversized_text_reference_block(ref, path, text_tokens, remote_size=remote_size)
-    visible = True if (remote_size is not None or not isinstance(path, Path)) else bool(_agent_visible_path(path))
+    visible = True if (remote_size is not None or not isinstance(path, Path)) else _agent_visible_path(path)
     label = ref.raw if visible else _short_file_label(ref)
+    if isinstance(visible, str) and visible.startswith("~/.hermes/attachments/"):
+        label += f" at `{visible}`"
     return None, f"📄 {label} ({text_tokens} tokens)\n```{lang}\n{text}\n```"
 
 

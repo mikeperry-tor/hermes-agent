@@ -520,6 +520,9 @@ def iter_cache_files(container_base: str = "/root/.hermes") -> list[dict[str, st
     entries: list[dict[str, str]] = []
     for host_dir, root in _cache_dir_roots(container_base, create_missing=False):
         for item in host_dir.rglob("*"):
+            # Admission atomically publishes the completed snapshot under its digest.
+            if item.parent == host_dir / "native-inputs" and item.name.startswith(".capture-"):
+                continue
             try:
                 st = item.lstat()
             except OSError:

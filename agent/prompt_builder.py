@@ -1080,6 +1080,21 @@ def build_environment_hints() -> str:
     from tools.context import host_feature_enabled
     if backend == "ssh" and host_feature_enabled("workspace_snapshot") and uses_managed_executor():
         from agent.runtime_cwd import scope_terminal_cwd
+        from terminal_backends.config import _tenv_bool
+        hints.append(
+            "For an attached image, pass its original path unchanged as image_url to vision_analyze. "
+            "Hermes reads the original even if the SSH terminal cannot see it."
+        )
+        if _tenv_bool("TERMINAL_SSH_SYNC_FILES", "true"):
+            hints.append(
+                "For terminal or execute_code, use the SSH copy. Keep the entire suffix after cache/ "
+                "under ~/.hermes/cache/ (including documents/native-inputs/<digest>/<filename>). "
+                "Legacy document_cache/ and image_cache/ map to ~/.hermes/cache/documents/ and "
+                "~/.hermes/cache/images/. For staged files use the supplied ~/.hermes/attachments/ path. "
+                "Expand ~ in Python with Path.expanduser()."
+            )
+        else:
+            hints.append("SSH file sync is disabled. Attachments are not copied to the executor.")
         if cwd := scope_terminal_cwd():
             hints.append(f"Selected executor working directory: {cwd}")
     # A host-placed Bot Screen is only reachable from a local backend (a sandboxed terminal cannot

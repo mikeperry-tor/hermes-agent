@@ -428,6 +428,13 @@ class SSHEnvironment(BaseEnvironment):
         self._run_ssh_checked(quoted_rm_command(remote_paths), 10, "remote rm failed",
                               f"Remote file cleanup on {self.host}")
 
+    def sync_attachment_paths(self, command: str) -> None:
+        """Refresh newly uploaded files even within the normal sync interval."""
+        if self._sync_manager is not None and any(
+            part in command for part in (".hermes/cache", ".hermes/attachments", ".hermes/images")
+        ):
+            self._sync_manager.sync(force=True)
+
     def _before_execute(self) -> None:
         if self._sync_manager is not None:
             self._sync_manager.sync()  # rate-limited internally
@@ -441,8 +448,7 @@ class SSHEnvironment(BaseEnvironment):
         scope are unset remotely so a shared host cannot serve another profile's value."""
         if self._file_transport:
             return _popen_bash(self._build_ssh_command() + bash_argv(shlex.quote(cmd_string), False), stdin_data)
-        if self._sync_manager is not None and ".hermes/cache" in cmd_string:
-            self._sync_manager.sync(force=True)
+        self.sync_attachment_paths(cmd_string)
         values, unset_names = (
             resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
             if getattr(self, "_passthrough_env", True) else ({}, set())
