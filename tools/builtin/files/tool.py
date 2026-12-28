@@ -899,6 +899,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                 file_ops, resolved_str, path, task_id, offset, limit, tail)
         if result is None:
             return _dedup_stub_or_block(task_data, dedup_key, path)
+        ssh_key = dedup_key[0] if ssh_path else None
         result_dict = result.to_dict()
 
         # Failed reads cannot establish whole-file knowledge.

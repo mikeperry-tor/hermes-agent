@@ -1,5 +1,88 @@
 """File path and descriptor checks run on the SSH executor."""
 
+import json
+import os
+import posixpath
+from typing import NamedTuple
+
+
+class SSHPathState(NamedTuple):
+    path: str
+    kind: str
+    metadata: tuple[int, int, int, int, int] | None
+    read_denied: bool = False
+    secret_file: bool = False
+
+
+def framed_ssh_file_output(ops, snippet: str, *, stdin_data: str | None = None) -> str:
+    command = ops._python_snippet_command(snippet, "python3 -I")
+    kwargs = {"stdin_data": stdin_data} if stdin_data is not None else {}
+    segments, status, reply = ops._fenced_read(command, **kwargs)
+    if reply.exit_code != 0 or status != 0 or not segments:
+        raise ValueError("The SSH file operation could not verify the inspected path.")
+    return segments[0]
+
+
+def ssh_file_value(ops, expression: str):
+    return json.loads(ops._framed_ssh_file_output(SSH_PATH_STATE + f"\nprint(json.dumps({expression}))\n"))
+
+
+def inspect_ssh_path(ops, path: str, *, protect_read: bool = False) -> SSHPathState:
+    """Resolve and inspect a path in the SSH filesystem before a guarded operation."""
+    from agent.file_safety import ssh_read_protected_entries  # health: allow PLC0415 -- avoid tools -> agent import cycle
+
+    if not path.startswith(("/", "~")):
+        raise ValueError("Cannot determine the absolute SSH path. Use an absolute executor path.")
+    protected = ssh_read_protected_entries() if protect_read else None
+    try:
+        resolved, kind, info, denied, secret = ops._ssh_file_value(f"inspect_path({path!r}, {protected!r})")
+        if not isinstance(resolved, str) or not resolved.startswith("/"):
+            raise ValueError
+        if type(denied) is not bool or type(secret) is not bool:
+            raise ValueError
+        if kind == "absent" and info is None:
+            return SSHPathState(resolved, kind, None, denied, secret)
+        if kind not in ("regular", "directory", "special"):
+            raise ValueError
+        if not isinstance(info, list) or len(info) != 5 or any(type(value) is not int for value in info):
+            raise ValueError
+        return SSHPathState(resolved, kind, tuple(info), denied, secret)
+    except (TypeError, ValueError):
+        raise ValueError(f"Could not inspect SSH file state for {path!r}.") from None
+
+
+def ssh_directory_names(ops, path: str, limit: int | None = None) -> list[str]:
+    try:
+        entries = ops._ssh_file_value(f"directory_names({path!r}, {limit!r})")
+    except ValueError:
+        return []
+    if not isinstance(entries, list) or not all(isinstance(name, str) and "/" not in name for name in entries):
+        return []
+    return entries
+
+
+def unicode_variant_match(ops, path: str, *, ssh_path: bool = False):
+    from tools.builtin.files.models import _strip_terminal_fence_leaks, filename_match_key  # health: allow PLC0415 -- avoid cycle with files package
+
+    path_module = posixpath if ssh_path else os.path
+    dir_path = path_module.dirname(path) or "."
+    filename = path_module.basename(path)
+    if not filename:
+        return None
+    target = filename_match_key(filename)
+    if ssh_path:
+        entries = ops._ssh_directory_names(dir_path)
+    else:
+        ls_result = ops._exec(f"ls -1 -- {ops._escape_shell_arg(dir_path)} 2>/dev/null")
+        if ls_result.exit_code != 0 or not ls_result.stdout.strip():
+            return None
+        entries = _strip_terminal_fence_leaks(ls_result.stdout).splitlines()
+    candidates = [e for e in entries if e and e != filename and filename_match_key(e) == target]
+    if len(candidates) == 1:
+        return path_module.join(dir_path, candidates[0]) if dir_path != "." or "/" in path else candidates[0]
+    return None
+
+
 SSH_PATH_STATE = """\
 import base64, hashlib, json, os, stat, sys
 from contextlib import contextmanager

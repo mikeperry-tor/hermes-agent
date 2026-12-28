@@ -85,21 +85,20 @@ def test_remote_backend_task_leaves_host_store_untouched(tmp_path, manager, remo
     assert len(manager.list_checkpoints(str(host_file.parent))) == 1
 
 
-def test_ssh_file_error_skips_the_host_failure_verifier(monkeypatch):
-    from agent import turn_explainers
-
+def test_ssh_file_mutation_skips_host_checkpoint_ledger(monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
-
-    def fail_lookup(*args):
-        raise AssertionError("an SSH write must not probe the Hermes path")
-
-    monkeypatch.setattr(turn_explainers, "_file_mutation_identity", fail_lookup)
-    monkeypatch.setattr(turn_explainers, "_file_stat_signature", fail_lookup)
-    agent = SimpleNamespace(_turn_failed_file_mutations={})
+    recorded = []
+    mgr = SimpleNamespace(enabled=True, record_agent_write=recorded.append)
+    agent = SimpleNamespace(_turn_file_mutation_paths=set(), _checkpoint_mgr=mgr)
     TurnExplainersMixin._record_file_mutation_result(
         agent, "write_file", {"path": "/workspace/a.txt"}, '{"error": "SSH unreachable"}', True,
     )
-    assert agent._turn_failed_file_mutations == {}
+    assert agent._turn_file_mutation_paths == set()
+    TurnExplainersMixin._record_file_mutation_result(
+        agent, "write_file", {"path": "/workspace/a.txt"}, '{"bytes_written": 5, "path": "/workspace/a.txt"}', False,
+    )
+    assert agent._turn_file_mutation_paths == {"/workspace/a.txt"}
+    assert recorded == []
 
 
 def test_checkpoints_follow_resolved_terminal_policy(monkeypatch):

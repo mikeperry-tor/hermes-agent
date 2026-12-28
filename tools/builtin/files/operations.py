@@ -29,7 +29,7 @@ from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, m
 from tools import results as _results
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.binary import has_binary_extension
-from agent.file_safety import get_write_denied_error, ssh_read_protected_entries
+from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
@@ -39,21 +39,15 @@ from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
 from tools.file_operations_ssh_path import (
-    SSH_PATH_STATE, read_inspected_ssh_bytes as _read_inspected_ssh_bytes,
-    read_inspected_ssh_file as _read_inspected_ssh_file,
+    SSH_PATH_STATE, SSHPathState, framed_ssh_file_output as _framed_ssh_file_output_impl,
+    inspect_ssh_path as _inspect_ssh_path_impl, read_inspected_ssh_bytes as _read_inspected_ssh_bytes,
+    read_inspected_ssh_file as _read_inspected_ssh_file, ssh_directory_names as _ssh_directory_names_impl,
+    ssh_file_value as _ssh_file_value_impl, unicode_variant_match as _unicode_variant_match_impl,
 )
 from tools.file_operations_ssh_search import run_ssh_search
 from tools.builtin.files import native as _native_io
 
 logger = logging.getLogger(__name__)
-
-
-class SSHPathState(NamedTuple):
-    path: str
-    kind: str
-    metadata: tuple[int, int, int, int, int] | None
-    read_denied: bool = False
-    secret_file: bool = False
 
 
 # --- Binary-content identification -------------------------------------------
@@ -981,36 +975,13 @@ class ShellFileOperations(FileOperations):
         return f"{py} -c \"import base64; exec(base64.b64decode('{encoded}').decode())\""
 
     def _framed_ssh_file_output(self, snippet: str, *, stdin_data: str | None = None) -> str:
-        command = self._python_snippet_command(snippet, "python3 -I")
-        kwargs = {"stdin_data": stdin_data} if stdin_data is not None else {}
-        segments, status, reply = self._fenced_read(command, **kwargs)
-        if reply.exit_code != 0 or status != 0 or not segments:
-            raise ValueError("The SSH file operation could not verify the inspected path.")
-        return segments[0]
+        return _framed_ssh_file_output_impl(self, snippet, stdin_data=stdin_data)
 
     def _ssh_file_value(self, expression: str):
-        return json.loads(self._framed_ssh_file_output(SSH_PATH_STATE + f"\nprint(json.dumps({expression}))\n"))
+        return _ssh_file_value_impl(self, expression)
 
     def inspect_ssh_path(self, path: str, *, protect_read: bool = False) -> SSHPathState:
-        """Resolve and inspect a path in the SSH filesystem before a guarded operation."""
-        if not path.startswith(("/", "~")):
-            raise ValueError("Cannot determine the absolute SSH path. Use an absolute executor path.")
-        protected = ssh_read_protected_entries() if protect_read else None
-        try:
-            resolved, kind, info, denied, secret = self._ssh_file_value(f"inspect_path({path!r}, {protected!r})")
-            if not isinstance(resolved, str) or not resolved.startswith("/"):
-                raise ValueError
-            if type(denied) is not bool or type(secret) is not bool:
-                raise ValueError
-            if kind == "absent" and info is None:
-                return SSHPathState(resolved, kind, None, denied, secret)
-            if kind not in ("regular", "directory", "special"):
-                raise ValueError
-            if not isinstance(info, list) or len(info) != 5 or any(type(value) is not int for value in info):
-                raise ValueError
-            return SSHPathState(resolved, kind, tuple(info), denied, secret)
-        except (TypeError, ValueError):
-            raise ValueError(f"Could not inspect SSH file state for {path!r}.") from None
+        return _inspect_ssh_path_impl(self, path, protect_read=protect_read)
 
     def read_inspected_ssh_file(self, state: SSHPathState, offset: int, limit: int) -> ReadResult:
         """Read the page and digest from the same executor file descriptor."""
@@ -1490,38 +1461,10 @@ class ShellFileOperations(FileOperations):
             truncated_lines=True if truncated_lines else None)
 
     def _unicode_variant_match(self, path: str, *, ssh_path: bool = False) -> Optional[str]:
-        """On-disk spelling of a file whose name is unicode-equivalent to ``path``
-        (``filename_match_key``). Returns the entry only when EXACTLY one
-        matches — several candidates = homoglyph collision, guessing would read the
-        wrong file."""
-        path_module = posixpath if ssh_path else os.path
-        dir_path = path_module.dirname(path) or "."
-        filename = path_module.basename(path)
-        if not filename:
-            return None
-        target = filename_match_key(filename)
-        if ssh_path:
-            entries = self._ssh_directory_names(dir_path)
-        else:
-            ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(dir_path)} 2>/dev/null")
-            if ls_result.exit_code != 0 or not ls_result.stdout.strip():
-                return None
-            entries = _strip_terminal_fence_leaks(ls_result.stdout).splitlines()
-        candidates = [
-            entry for entry in entries
-            if entry and entry != filename and filename_match_key(entry) == target]
-        if len(candidates) == 1:
-            return path_module.join(dir_path, candidates[0]) if dir_path != "." or "/" in path else candidates[0]
-        return None
+        return _unicode_variant_match_impl(self, path, ssh_path=ssh_path)
 
     def _ssh_directory_names(self, path: str, limit: int | None = None) -> list[str]:
-        try:
-            entries = self._ssh_file_value(f"directory_names({path!r}, {limit!r})")
-        except ValueError:
-            return []
-        if not isinstance(entries, list) or not all(isinstance(name, str) and "/" not in name for name in entries):
-            return []
-        return entries
+        return _ssh_directory_names_impl(self, path, limit)
 
     def _suggest_similar_files(self, path: str, *, ssh_path: bool = False) -> ReadResult:
         """"File not found" result listing up to 5 similar names from the same directory."""
