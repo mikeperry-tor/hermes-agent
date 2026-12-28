@@ -458,7 +458,8 @@ def test_remote_stop_does_not_signal_unrelated_reused_pid(managed, monkeypatch):
 
 def test_computer_use_js_programs_disabled_when_executor_only(managed, monkeypatch):
     import subprocess
-    from tools.computer_use import program
+    from bots.desktop import placement
+    from tools.computer_use import program, schema
 
     called = False
 
@@ -469,6 +470,13 @@ def test_computer_use_js_programs_disabled_when_executor_only(managed, monkeypat
 
     monkeypatch.setattr(subprocess, "Popen", unexpected_popen)
     assert program.available() is False
+    assert schema.program_schema() == {}
+    with pytest.raises(ValueError, match="bot_desktop.executor_only"):
+        program._start()
+
+    monkeypatch.setattr(placement, "executor_only", lambda: (_ for _ in ()).throw(RuntimeError("unreadable")))
+    assert program.available() is False
+    assert schema.program_schema() == {}
     with pytest.raises(ValueError, match="bot_desktop.executor_only"):
         program._start()
     assert not called
