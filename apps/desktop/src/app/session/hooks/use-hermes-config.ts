@@ -29,9 +29,11 @@ import {
   applyAutoSpeakFromConfig,
   applyBargeInEnabledFromConfig,
   applyBargeInThresholdFromConfig,
+  applyCapSpokenRepliesFromConfig,
   applyThinkingSoundFromConfig,
   applyVoiceEndpointFromConfig,
   applyVoiceSilenceMsFromConfig,
+  applyVoiceSpokenAcksFromConfig,
   applyVoiceStopPhraseFromConfig,
   rememberVoiceMaxRecordingSeconds
 } from '@/store/voice-prefs'
@@ -174,6 +176,8 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         applyBargeInEnabledFromConfig(config)
         applyBargeInThresholdFromConfig(config)
         applyThinkingSoundFromConfig(config)
+        applyVoiceSpokenAcksFromConfig(config)
+        applyCapSpokenRepliesFromConfig(config)
         applyVoiceSilenceMsFromConfig(config, defaults)
         applyVoiceEndpointFromConfig(config)
         noteLiveGrantConfig(JSON.stringify(config.voice ?? {}))

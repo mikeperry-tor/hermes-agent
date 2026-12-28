@@ -90,3 +90,10 @@ async def test_partial_tag_after_punctuation_is_never_shown():
     for text in _shown(adapter):
         assert "MED" not in text, text
     assert any("Report attached." in t for t in _shown(adapter))
+
+
+@pytest.mark.asyncio
+async def test_mixed_case_media_path_stays_out_of_display():
+    adapter = await _stream(["Attached.\n", "MeDia:/home/u/report.pdf", "\nReady."])
+    assert any("Ready." in text for text in _shown(adapter))
+    assert all("/home/" not in text for text in _shown(adapter))

@@ -134,3 +134,13 @@ def test_compressed_history_tts_never_turns_a_restated_recording_into_a_voice_no
     reply = object.__new__(TurnRunner)._append_auto_media_tags(
         f"Recorded it.\nMEDIA:{song}", {"messages": compressed}, history, {voice})
     assert BasePlatformAdapter.extract_media(reply)[0] == [(song, False)]
+
+
+def test_legacy_voice_uses_the_path_as_extracted(monkeypatch):
+    from gateway.platforms.base import BasePlatformAdapter
+    from gateway.run_media_append import _collect_auto_append_media_tags
+
+    path = "~/.hermes/cache/audio/clip.ogg"
+    turn = _tts_turn("tts", path)
+    monkeypatch.setattr(BasePlatformAdapter, "extract_media", lambda tag: ([(path, True)], ""))
+    assert _collect_auto_append_media_tags(turn) == ([f"MEDIA:{path}"], True)

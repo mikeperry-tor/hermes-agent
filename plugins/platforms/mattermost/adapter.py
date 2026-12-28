@@ -601,7 +601,8 @@ class MattermostAdapter(BasePlatformAdapter):
                             await cache_fns[prefix](file_data, Path(fname).suffix or _INBOUND_CACHE_EXT[prefix]))
                     else:
                         media_urls.append(await cache_document_from_bytes_async(file_data, fname))
-                    media_types.append(mime)
+                    # Mattermost exposes audio as file uploads without a voice-note flag.
+                    media_types.append(mime + "; disposition=attachment" if prefix == "audio/" else mime)
             except Exception as exc:
                 logger.warning("Mattermost: error downloading file %s: %s", fid, exc)
         return media_urls, media_types

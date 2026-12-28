@@ -26,7 +26,12 @@ import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
 import { isTtsEcho, MIN_FRAGMENT_LENGTH_FOR_ECHO } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
+import {
+  $bargeInEnabled,
+  $bargeInThresholdMultiplier,
+  $voiceSilenceMs,
+  $voiceSpokenAcksEnabled
+} from '@/store/voice-prefs'
 import type { VoicePrompts } from '@/store/voice-prompts'
 
 import { useComposerScope } from '../scope'
@@ -233,6 +238,9 @@ function whenCallCannotSpeak(call: { current: Conversation | null }): void {
     })
     .catch(() => undefined)
 }
+
+const isAckSilent = (conversation: { speaks?: boolean } | null | undefined) =>
+  conversation?.speaks === false || !$voiceSpokenAcksEnabled.get()
 
 export function useVoiceConversation({
   activeToolLabel,
@@ -650,7 +658,7 @@ export function useVoiceConversation({
           if (live()) {
             setStatus('thinking')
             // A call that cannot speak never speaks, not even the ack.
-            ackGate.arm(conversationRef.current?.speaks === false)
+            ackGate.arm(isAckSilent(conversationRef.current))
           }
         } catch (error) {
           if (!live()) {
@@ -1037,7 +1045,7 @@ export function useVoiceConversation({
         if (live()) {
           setStatus('thinking')
           // A call that cannot speak never speaks, not even the ack.
-          ackGate.arm(conversationRef.current?.speaks === false)
+          ackGate.arm(isAckSilent(conversationRef.current))
         }
       } catch (error) {
         if (live()) {
@@ -1481,7 +1489,7 @@ export function useVoiceConversation({
     stopPendingRef.current = false
     listener.probeStreaming(owner)
     whenCallCannotSpeak(conversationRef)
-    void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], owner, { fresh: true })
+    if ($voiceSpokenAcksEnabled.get()) void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], owner, { fresh: true })
 
     pendingStartRef.current = true
     await startListening()
