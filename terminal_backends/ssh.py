@@ -431,7 +431,9 @@ class SSHEnvironment(BaseEnvironment):
     def sync_attachment_paths(self, command: str) -> None:
         """Refresh newly uploaded files even within the normal sync interval."""
         if self._sync_manager is not None and any(
-            part in command for part in (".hermes/cache", ".hermes/attachments", ".hermes/images")
+            part in command for part in (
+                ".hermes/cache", ".hermes/attachments", ".hermes/images", ".hermes/composer-pastes",
+            )
         ):
             self._sync_manager.sync(force=True)
 
