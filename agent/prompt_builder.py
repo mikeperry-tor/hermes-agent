@@ -1076,27 +1076,9 @@ def build_environment_hints() -> str:
     backend = (_tenv_read("TERMINAL_ENV") or "local").strip().lower()
     is_remote_backend = backend in _REMOTE_TERMINAL_BACKENDS or _plugin_backend_is_remote(backend)
     hints = [_remote_backend_hint(backend)] if is_remote_backend else _local_host_hints()
-    from hermes_cli.main_resume_args import uses_managed_executor
-    from tools.context import host_feature_enabled
-    if backend == "ssh" and host_feature_enabled("workspace_snapshot") and uses_managed_executor():
-        from agent.runtime_cwd import scope_terminal_cwd
-        from terminal_backends.config import _tenv_bool
-        hints.append(
-            "For an attached image, pass its original path unchanged as image_url to vision_analyze. "
-            "Hermes reads the original even if the SSH terminal cannot see it."
-        )
-        if _tenv_bool("TERMINAL_SSH_SYNC_FILES", "true"):
-            hints.append(
-                "For terminal or execute_code, use the SSH copy. Keep the entire suffix after cache/ "
-                "under ~/.hermes/cache/ (including documents/native-inputs/<digest>/<filename>). "
-                "Legacy document_cache/ and image_cache/ map to ~/.hermes/cache/documents/ and "
-                "~/.hermes/cache/images/. For staged files use the supplied ~/.hermes/attachments/ path. "
-                "Expand ~ in Python with Path.expanduser()."
-            )
-        else:
-            hints.append("SSH file sync is disabled. Attachments are not copied to the executor.")
-        if cwd := scope_terminal_cwd():
-            hints.append(f"Selected executor working directory: {cwd}")
+    if backend == "ssh":
+        from agent.ssh_project_context import managed_ssh_environment_hints
+        hints.extend(managed_ssh_environment_hints())
     # A host-placed Bot Screen is only reachable from a local backend (a sandboxed terminal cannot
     # open windows on the gateway host), and a sandbox-placed one is the sandbox probe's business.
     if not is_remote_backend:
@@ -1922,10 +1904,7 @@ def discover_context_files(cwd_path: Path) -> list[tuple[str, str, Path, Optiona
 
 
 def _context_cwd_path(cwd: str | Path | None) -> Optional[Path]:
-    """Resolved discovery root, or None when the launch dir is gone: a Kanban worker's workspace is
-    removed on ``kanban_complete`` while the process still sits in it, and a prompt rebuild then must
-    not raise from ``os.getcwd()`` — project context is skipped, as ``runtime_cwd`` skips a missing
-    TERMINAL_CWD (#138015)."""
+    """Resolved discovery root, or None when the launch dir is gone (#138015)."""
     try:
         return Path(cwd if cwd is not None else os.getcwd()).resolve()
     except OSError as exc:
@@ -1935,62 +1914,34 @@ def _context_cwd_path(cwd: str | Path | None) -> Optional[Path]:
 
 
 def _project_context_suppressed(cwd: str | Path | None, cwd_path: Path, allow_install_tree_fallback: bool) -> bool:
-    """A FALLBACK-picked cwd inside the Hermes install tree must not gain system-prompt authority (the desktop
-    default would load this repo's contributor AGENTS.md). An explicitly configured cwd is honored verbatim —
-    the Hermes tree is a legitimate workspace when the user deliberately points a session at it — and
-    CLI-style surfaces pass allow_install_tree_fallback=True because their launch dir IS the user's shell cwd
-    (developing Hermes in-tree). See #64590."""
+    """Suppress fallback cwd inside the Hermes install tree unless explicitly requested (#64590)."""
     from agent.runtime_cwd import _is_install_tree
     return cwd is None and not allow_install_tree_fallback and _is_install_tree(cwd_path)
 
 
 def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
-    """.hermes.md / HERMES.md — nearest match walking up to the git root."""
-    return _render_hermes_md(_hermes_md_candidates(cwd_path), context_length)
-
-
-def _render_hermes_md(candidates, context_length) -> str:
-    for label, path, content in candidates:
+    for label, path, content in _hermes_md_candidates(cwd_path):
         if content:
             return _context_section(_strip_yaml_frontmatter(content), label, ".hermes.md", path, context_length)
     return ""
 
 
 def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
-    """AGENTS.md — merged directory chain from git root down to cwd.
-
-    Each directory on the chain (see ``_agents_md_candidates``) contributes its ``AGENTS.override.md`` /
-    ``AGENTS.md`` / ``agents.md`` (first name wins per directory) as its own provenance-labelled section.
-    ``AGENTS.override.md`` wins over ``AGENTS.md`` so a developer can keep a personal, typically-gitignored
-    override next to the committed project instructions without editing the tracked file (same convention as
-    earendil-works/pi#7681). Identical content encountered again further down the chain (copied or symlinked
-    files) is deduplicated. With a single match — the common case, and always the case outside a git repo —
-    output is identical to the historical single-file behavior.
-    """
-    return _render_agents_md(_agents_md_candidates(cwd_path), cwd_path.resolve(), context_length)
-
-
-def _render_agents_md(candidates, cwd_path, context_length) -> str:
     sections: list[str] = []
     seen_content: set = set()
-    for label, candidate, content in candidates:
+    for label, candidate, content in _agents_md_candidates(cwd_path):
         if content and content not in seen_content:  # else: empty, or an identical copy along the chain
             seen_content.add(content)
             sections.append(_context_section(content, label, label, candidate, context_length))
     if len(sections) <= 1:
         return sections[0] if sections else ""
-    # Per-file budgets applied above; also cap the merged chain so a deep monorepo can't multiply the budget.
     return _truncate_content("\n\n".join(sections), "AGENTS.md (directory chain)", context_length=context_length,
-                             read_path=str(cwd_path / "AGENTS.md"))
+                             read_path=str(cwd_path.resolve() / "AGENTS.md"))
 
 
 def _load_claude_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
     """CLAUDE.md / claude.md — cwd only."""
-    return _render_claude_md(_claude_md_candidates(cwd_path), context_length)
-
-
-def _render_claude_md(candidates, context_length) -> str:
-    for name, path, content in candidates:
+    for name, path, content in _claude_md_candidates(cwd_path):
         if content:
             return _context_section(content, name, "CLAUDE.md", path, context_length)
     return ""
@@ -1998,13 +1949,9 @@ def _render_claude_md(candidates, context_length) -> str:
 
 def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> str:
     """.cursorrules + .cursor/rules/*.mdc — cwd only, concatenated."""
-    return _render_cursorrules(_cursorrules_candidates(cwd_path), cwd_path, context_length)
-
-
-def _render_cursorrules(candidates, cwd_path, context_length) -> str:
     cursorrules_content = "".join(
         f"## {label}\n\n{_scan_context_content(content, label)}\n\n"
-        for label, _path, content in candidates if content
+        for label, _path, content in _cursorrules_candidates(cwd_path) if content
     )
     if not cursorrules_content:
         return ""
@@ -2013,14 +1960,8 @@ def _render_cursorrules(candidates, cwd_path, context_length) -> str:
 
 
 def render_executor_context(cwd, candidates, context_length):
-    """Use the project-file precedence, scanner, and budgets for SSH candidates."""
-    by_kind = {}
-    for kind, label, path, content in candidates:
-        by_kind.setdefault(kind, []).append((label, path, content))
-    return (_render_hermes_md(by_kind.get("hermes_md", ()), context_length)
-            or _render_agents_md(by_kind.get("agents_md", ()), cwd, context_length)
-            or _render_claude_md(by_kind.get("claude_md", ()), context_length)
-            or _render_cursorrules(by_kind.get("cursorrules", ()), cwd, context_length))
+    from agent.ssh_project_context import render_executor_context as _render
+    return _render(cwd, candidates, context_length)
 
 
 def build_context_files_prompt(
@@ -2028,12 +1969,7 @@ def build_context_files_prompt(
     allow_install_tree_fallback: bool = False, home_override: Path | None = None,
     *, executor_cwd: str | None = None,
 ) -> str:
-    """Discover and load context files for the system prompt (each capped, see ``_get_context_file_max_chars``).
-
-    Only ONE project context type loads, first found wins: .hermes.md/HERMES.md (walk to git root) →
-    AGENTS.md chain (git root → cwd) → CLAUDE.md (cwd) → .cursorrules + .cursor/rules/*.mdc (cwd). SOUL.md
-    from HERMES_HOME is independent and always included unless *skip_soul* (already the identity slot).
-    """
+    """Discover and load context files for the system prompt (each capped, see ``_get_context_file_max_chars``)."""
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
 
@@ -2041,11 +1977,19 @@ def build_context_files_prompt(
         return ""  # hosted: the project's files are in the agent's sandbox, this host's are not its
     from hermes_cli.main_resume_args import uses_managed_executor
     if uses_managed_executor():
-        from agent.ssh_project_context import executor_context_candidates
-        context_cwd, candidates = executor_context_candidates(context_length, directory=executor_cwd)
-        sections = [render_executor_context(context_cwd, candidates, context_length)] if context_cwd else []
+        from agent.ssh_project_context import build_managed_executor_context_section
+        sections = build_managed_executor_context_section(context_length, directory=executor_cwd)
     else:
-        sections = _local_project_context(cwd, context_length, allow_install_tree_fallback)
+        cwd_path = _context_cwd_path(cwd)
+        if cwd_path is None:
+            sections = []
+        elif _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback):
+            logger.warning("skipping project-context discovery: working-directory resolution fell back to the "
+                           "Hermes install tree (%s) — set terminal.cwd to your project directory", cwd_path)
+            sections = []
+        else:
+            sections = [_load_hermes_md(cwd_path, context_length) or _load_agents_md(cwd_path, context_length)
+                        or _load_claude_md(cwd_path, context_length) or _load_cursorrules(cwd_path, context_length)]
     if not skip_soul:
         sections.append(load_soul_md(context_length, home_override=home_override))
     sections = [s for s in sections if s]
@@ -2053,19 +1997,3 @@ def build_context_files_prompt(
         return ""
     return ("# Project Context\n\nThe following project context files have been loaded and should be followed:\n\n"
             + "\n".join(sections))
-
-
-def _local_project_context(cwd, context_length, allow_install_tree_fallback):
-    cwd_path = _context_cwd_path(cwd)
-    if cwd_path is None:
-        sections = []
-    elif _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback):
-        logger.warning(
-            "skipping project-context discovery: working-directory resolution fell back to the Hermes "
-            "install tree (%s) — set terminal.cwd to your project directory", cwd_path,
-        )
-        sections = []
-    else:
-        sections = [_load_hermes_md(cwd_path, context_length) or _load_agents_md(cwd_path, context_length)
-                    or _load_claude_md(cwd_path, context_length) or _load_cursorrules(cwd_path, context_length)]
-    return sections

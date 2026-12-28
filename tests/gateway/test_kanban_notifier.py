@@ -765,5 +765,5 @@ def test_managed_kanban_notification_delivers_only_an_owned_staged_blob(tmp_path
 
     assert len(adapter.sent) == 2
     assert adapter.uploads == [("chat-1", b"The staged deliverable.")] * 2
-    assert _unseen_terminal_events(tid) == []
+    assert _unseen_terminal_events_for(tid, "chat-1") == []
     assert decoy.read_bytes() == b"Never deliver this workstation copy."
