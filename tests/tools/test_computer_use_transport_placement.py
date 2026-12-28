@@ -196,3 +196,27 @@ def test_gateway_cli_retry_requires_current_desktop_placement(monkeypatch):
     with pytest.raises(cua_backend_session.DesktopChanged, match="placement changed"):
         session._call_tool_via_cli("list_apps", {}, 5)
     run.assert_called_once()
+
+
+def test_computer_use_elements_spill_syncs_and_translates_for_ssh(tmp_path, monkeypatch):
+    from terminal_backends.credential_files import _CACHE_DIRS
+    from tools.computer_use.backend import CaptureResult, UIElement
+    from tools.computer_use.tool import _spill_elements_to_file
+
+    assert ("cache/computer_use", "computer_use_cache") in _CACHE_DIRS
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    cap = CaptureResult(
+        mode="ax",
+        width=800,
+        height=600,
+        app="demo",
+        window_title="Demo",
+        elements=[UIElement(index=1, role="button", label="OK", bounds=(0, 0, 10, 10))],
+    )
+    spilled = _spill_elements_to_file(cap)
+    assert spilled is not None
+    assert spilled.startswith("~/.hermes/cache/computer_use/elements_")
+    host_files = list((tmp_path / "cache" / "computer_use").glob("elements_*.json"))
+    assert len(host_files) == 1
+    assert host_files[0].name == spilled.rsplit("/", 1)[-1]

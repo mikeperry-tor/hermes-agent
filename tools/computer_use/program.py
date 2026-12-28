@@ -33,7 +33,17 @@ def _can_start(engine: Path) -> bool:
         return False
 
 
+def _disabled_by_executor_only() -> bool:
+    from bots.desktop.placement import executor_only  # health: allow PLC0415 -- lazy import avoids desktop placement cycle
+    try:
+        return bool(executor_only())
+    except RuntimeError:
+        return True
+
+
 def available() -> bool:
+    if _disabled_by_executor_only():
+        return False
     engine = _engine_dir()
     return engine is not None and _can_start(engine)
 
@@ -93,6 +103,8 @@ def _decode(raw: bytes) -> tuple[list[dict], dict, list, tuple[str, str] | None,
 
 
 def _start() -> subprocess.Popen:
+    if _disabled_by_executor_only():
+        raise ValueError("computer use JavaScript programs are disabled when bot_desktop.executor_only is enabled")
     engine = _engine_dir()
     if not engine:
         raise ValueError("computer use programs require quickjs-ng")
