@@ -78,6 +78,9 @@ _FENCE_LINE = re.compile(r"(?m)^ {0,3}(`{3,}|~{3,})([^\n]*)$")
 def shorten_attachment_text(text: str, *, native_images: int | None) -> str:
     if 'native-inputs' not in text:
         return text
+    from hermes_cli.main_resume_args import uses_managed_executor  # health: allow PLC0415 -- lazy to avoid agent -> hermes_cli import cycle
+    if uses_managed_executor():
+        return text
     from gateway.session_ingress_media import native_inputs_root, short_media_path
     from terminal_backends.credential_files import to_agent_visible_cache_path
 

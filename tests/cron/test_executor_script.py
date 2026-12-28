@@ -319,3 +319,135 @@ def test_managed_peer_files_refuses_host_workspace(tmp_path, monkeypatch):
         peer_files._workspace_path(["notes.txt"])
     assert exc.value.status_code == 403
     assert not (tmp_path / "workspace").exists()
+
+
+def test_managed_cron_consent_derives_preview_and_digest_from_single_snapshot(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+    from tools import cronjob_consent
+
+    versions = [
+        (b"print(1)\n", 9, ""),
+        (b"print(2)\n", 9, ""),
+    ]
+    reads = []
+
+    def read_bytes(_path, **_kwargs):
+        reads.append(True)
+        return versions[min(len(reads) - 1, len(versions) - 1)]
+
+    backend = MagicMock()
+    backend.inspect_projects.return_value = {"/workspace/cron/default/scripts": {"cwd": "/workspace/cron/default/scripts"}}
+    backend.inspect_file.side_effect = lambda p: (p, {})
+    backend.read_bytes.side_effect = read_bytes
+    monkeypatch.setattr("hermes_cli.main_resume_args.uses_managed_executor", lambda: True)
+    monkeypatch.setattr(executor_script, "_script_endpoint", lambda: (backend, {}, tmp_path, ("/workspace",)))
+    monkeypatch.setattr(executor_script, "scripts_root", lambda *_: "/workspace/cron/default/scripts")
+
+    shown_descriptions = []
+    monkeypatch.setattr(
+        cronjob_consent,
+        "ask_card",
+        lambda **kw: (shown_descriptions.append(kw["description"]), {"approved": True})[1],
+    )
+    monkeypatch.setattr(cronjob_consent, "_skip_reason", lambda _key: None)
+    monkeypatch.setattr(cronjob_consent, "turn_user_request", lambda: "schedule report")
+
+    job = {
+        "id": "j1",
+        "name": "Report",
+        "prompt": "Run",
+        "script": "report.py",
+        "schedule": {"kind": "interval", "minutes": 60},
+        "schedule_display": "every 1h",
+        "deliver": "local",
+        "next_run_at": "2099-01-01T00:00:00+00:00",
+    }
+    with pytest.raises(cronjob_consent.ScheduleDeclined) as declined:
+        cronjob_consent.NewJobConsent({})._own_card(job, "schedule report", ["runs a script"])
+    assert "print(1)" in shown_descriptions[0]
+    assert "print(2)" not in shown_descriptions[0]
+    assert cronjob_consent.SCRIPT_CHANGED in declined.value.args[0]
+    assert len(reads) == 2  # one snapshot for card+digest, one fresh verification read after answer
+
+
+def test_managed_cron_save_edit_runs_ssh_outside_jobs_lock(tmp_path, monkeypatch):
+    import contextlib
+    import json
+    from cron import executor_workspace, jobs as cron_jobs, lifecycle_guard
+    from tools import cronjob_consent, cronjob_tools
+
+    lock_held = [False]
+
+    @contextlib.contextmanager
+    def tracking_lock():
+        lock_held[0] = True
+        try:
+            yield
+        finally:
+            lock_held[0] = False
+
+    stored = {
+        "id": "job-1",
+        "name": "Report",
+        "prompt": "Run",
+        "script": "report.py",
+        "workdir": "/workspace/old",
+        "schedule": {"kind": "interval", "minutes": 60},
+        "schedule_display": "every 1h",
+        "deliver": "local",
+        "enabled": True,
+        "state": "scheduled",
+        "next_run_at": "2099-01-01T00:00:00+00:00",
+    }
+    ssh_under_lock = []
+
+    def check_not_locked(*_a, **_kw):
+        ssh_under_lock.append(lock_held[0])
+
+    monkeypatch.setattr("hermes_cli.main_resume_args.uses_managed_executor", lambda: True)
+    monkeypatch.setattr(cron_jobs, "_jobs_lock", tracking_lock)
+    monkeypatch.setattr(cron_jobs, "load_jobs", lambda: [dict(stored)])
+    monkeypatch.setattr(cron_jobs, "save_jobs", lambda rows: stored.update(rows[0]))
+    monkeypatch.setattr(
+        executor_workspace,
+        "executor_workdir",
+        lambda w, *, home=None: (check_not_locked(), (w, {}))[1],
+    )
+    monkeypatch.setattr(lifecycle_guard, "check_job_gateway_lifecycle", check_not_locked)
+    monkeypatch.setattr(
+        cronjob_consent,
+        "_read_managed_script",
+        lambda s, **_kw: (check_not_locked(), ("/workspace/cron/default/scripts/" + s, b"print(1)\n", 9))[1],
+    )
+    monkeypatch.setattr(cronjob_consent, "ask_card", lambda **_kw: {"approved": True})
+    monkeypatch.setattr(cronjob_tools, "_notify_provider_jobs_changed_safe", lambda: None)
+    monkeypatch.setattr(cronjob_consent, "turn_user_request", lambda: "update job")
+
+    result = json.loads(cronjob_tools._cronjob_handler({
+        "action": "update", "job_id": "job-1", "workdir": "/workspace/new",
+    }))
+    assert result["success"] is True, result
+    assert stored["workdir"] == "/workspace/new"
+    assert ssh_under_lock and all(held is False for held in ssh_under_lock)
+
+    # Resuming a paused job also runs managed SSH verification outside _jobs_lock.
+    stored["enabled"] = False
+    stored["state"] = "paused"
+    ssh_under_lock.clear()
+    resumed = json.loads(cronjob_tools._cronjob_handler({"action": "resume", "job_id": "job-1"}))
+    assert resumed["success"] is True, resumed
+    assert stored["state"] == "scheduled"
+    assert ssh_under_lock and all(held is False for held in ssh_under_lock)
+
+    # A concurrent lifecycle-field change between precheck and commit refuses the save under lock.
+    pre_job = dict(stored)
+    prepared, pre_refused = cronjob_consent.prepare_managed_save_edit(
+        pre_job, {"workdir": "/workspace/final"}, asked=False,
+    )
+    assert pre_refused is None and prepared is not None
+    stored["script"] = "other.py"
+    with tracking_lock():
+        saved, refused = cronjob_consent.save_edit(
+            pre_job, {"workdir": "/workspace/final"}, asked=False, prepared=prepared,
+        )
+    assert saved is None and refused and "changed during script inspection" in refused

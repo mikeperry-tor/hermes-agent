@@ -489,7 +489,9 @@ def capture_native_media(paths):
                     os.utime(target)  # a fresh capture restarts the retention age (sweep_settled_media)
                 else:
                     os.replace(temporary, target)
-                short_media_path(target, publish=True)
+                from hermes_cli.main_resume_args import uses_managed_executor  # health: allow PLC0415 -- lazy to avoid gateway -> hermes_cli import cycle
+                if not uses_managed_executor():
+                    short_media_path(target, publish=True)
             for directory in (target.parent, root, root.parent, root.parent.parent, root.parent.parent.parent):
                 fsync_directory(directory)
     finally:

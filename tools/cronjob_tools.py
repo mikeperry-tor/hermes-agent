@@ -1111,9 +1111,14 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
             shown_next_run, shown_inputs = consent.approve_job_edit(job, after, updates)
         except consent.ScheduleDeclined as declined:
             return declined.args[0]
+    prepared, pre_refused = consent.prepare_managed_save_edit(
+        job, updates, asked=a["approve"], shown_inputs=shown_inputs,
+    )
+    if pre_refused:
+        return tool_error(pre_refused, success=False)
     with cron_jobs._jobs_lock():  # the job checked is the job saved: no pause or delete slips in between
         updated, refused = consent.save_edit(job, updates, asked=a["approve"], shown_next_run=shown_next_run,
-                                             shown_inputs=shown_inputs)
+                                             shown_inputs=shown_inputs, prepared=prepared)
     if refused:
         return tool_error(refused, success=False)
     _notify_provider_jobs_changed_safe()
@@ -1151,9 +1156,14 @@ def _action_resume(job: dict[str, Any], a: dict[str, Any]) -> str:
                                                                  resume=preview)
     except consent.ScheduleDeclined as declined:
         return declined.args[0]
+    prepared, pre_refused = consent.prepare_managed_save_edit(
+        job, {}, asked=True, resume=True, shown_inputs=shown_inputs,
+    )
+    if pre_refused:
+        return tool_error(pre_refused, success=False)
     with cron_jobs._jobs_lock():
         updated, refused = consent.save_edit(job, {}, asked=True, resume=True, shown_next_run=shown_next_run,
-                                             shown_inputs=shown_inputs)
+                                             shown_inputs=shown_inputs, prepared=prepared)
     return tool_error(refused, success=False) if refused else _job_state_result_or_missing(job["id"], updated)
 
 

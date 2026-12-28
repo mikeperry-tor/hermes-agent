@@ -163,6 +163,10 @@ def load_managed_config(*, strict: bool = False) -> dict:
     """Parsed managed config.yaml, or {} when absent/malformed (fail-open). Always {} under a config
     backend that takes config and locks from elsewhere (remote mode, D18; boot warns about the file).
     *strict* raises on an unreadable or malformed file instead of returning {}."""
+    if get_managed_dir(strict=strict) is None:
+        if strict:
+            _raise_if_managed_dir_unreadable()
+        return {}
     from hermes_cli.config_backend import get_config_backend
 
     if not get_config_backend().honors_managed_config():
