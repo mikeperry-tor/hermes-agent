@@ -454,3 +454,29 @@ def test_remote_stop_does_not_signal_unrelated_reused_pid(managed, monkeypatch):
             assert other.poll() is None
         finally:
             other.terminate()
+
+
+def test_computer_use_js_programs_disabled_when_executor_only(managed, monkeypatch):
+    import subprocess
+    from bots.desktop import placement
+    from tools.computer_use import program, schema
+
+    called = False
+
+    def unexpected_popen(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("QuickJS worker must not launch under bot_desktop.executor_only")
+
+    monkeypatch.setattr(subprocess, "Popen", unexpected_popen)
+    assert program.available() is False
+    assert schema.program_schema() == {}
+    with pytest.raises(ValueError, match="bot_desktop.executor_only"):
+        program._start()
+
+    monkeypatch.setattr(placement, "executor_only", lambda: (_ for _ in ()).throw(RuntimeError("unreadable")))
+    assert program.available() is False
+    assert schema.program_schema() == {}
+    with pytest.raises(ValueError, match="bot_desktop.executor_only"):
+        program._start()
+    assert not called
