@@ -1959,14 +1959,10 @@ async def fs_download(
     )
 
 
-def _managed_fs_project(profile, path=None):
-    from hermes_cli.web_routers.session_files import managed_fs_project
-    return managed_fs_project(profile, path, fs_profile_home=_fs_profile_home, config_profile_scope=_config_profile_scope)
-
-
 @router.get("/api/fs/git-root")
 async def fs_git_root(path: str, profile: Optional[str] = None):
-    if (result := await asyncio.to_thread(_managed_fs_project, profile, path)) is not None:
+    from hermes_cli.web_routers.session_files import managed_fs_project
+    if (result := await asyncio.to_thread(managed_fs_project, profile, path, fs_profile_home=_fs_profile_home, config_profile_scope=_config_profile_scope)) is not None:
         return result
     backend = await asyncio.to_thread(_fs_backend, profile)
     if backend is not None:
@@ -1985,7 +1981,8 @@ async def fs_git_root(path: str, profile: Optional[str] = None):
 
 @router.get("/api/fs/default-cwd")
 async def fs_default_cwd(profile: Optional[str] = None):
-    if (result := await asyncio.to_thread(_managed_fs_project, profile)) is not None:
+    from hermes_cli.web_routers.session_files import managed_fs_project
+    if (result := await asyncio.to_thread(managed_fs_project, profile, None, fs_profile_home=_fs_profile_home, config_profile_scope=_config_profile_scope)) is not None:
         return result
     backend = await asyncio.to_thread(_fs_backend, profile)
     if backend is not None:

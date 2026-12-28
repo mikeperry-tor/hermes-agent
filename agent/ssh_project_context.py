@@ -137,3 +137,75 @@ def executor_coding_workspace(*, terminal=None, directory=None) -> tuple[str, st
     if project:
         lines.append(f"- Project: {', '.join(project[:6])}")
     return workspace.cwd, "\n".join(lines)
+
+
+def managed_ssh_environment_hints() -> list[str]:
+    from agent.runtime_cwd import scope_terminal_cwd  # health: allow PLC0415 -- lazy to avoid runtime_cwd import cycle
+    from hermes_cli.main_resume_args import uses_managed_executor  # health: allow PLC0415 -- lazy to avoid agent -> hermes_cli cycle
+    from terminal_backends.config import _tenv_bool  # health: allow PLC0415 -- lazy to avoid agent -> terminal_backends cycle
+    from tools.context import host_feature_enabled  # health: allow PLC0415 -- lazy to avoid agent -> tools cycle
+
+    if not (host_feature_enabled("workspace_snapshot") and uses_managed_executor()):
+        return []
+    hints = [
+        "For an attached image, pass its original path unchanged as image_url to vision_analyze. "
+        "Hermes reads the original even if the SSH terminal cannot see it."
+    ]
+    if _tenv_bool("TERMINAL_SSH_SYNC_FILES", "true"):
+        hints.append(
+            "For terminal or execute_code, use the SSH copy. Keep the entire suffix after cache/ "
+            "under ~/.hermes/cache/ (including documents/native-inputs/<digest>/<filename>). "
+            "Legacy document_cache/ and image_cache/ map to ~/.hermes/cache/documents/ and "
+            "~/.hermes/cache/images/. For staged files use the supplied ~/.hermes/attachments/ path. "
+            "Expand ~ in Python with Path.expanduser()."
+        )
+    else:
+        hints.append("SSH file sync is disabled. Attachments are not copied to the executor.")
+    if cwd := scope_terminal_cwd():
+        hints.append(f"Selected executor working directory: {cwd}")
+    return hints
+
+
+def render_executor_context(cwd, candidates, context_length):
+    """Use the project-file precedence, scanner, and budgets for SSH candidates."""
+    from agent.prompt_builder import (  # health: allow PLC0415 -- helper module sharing prompt_builder formatters
+        _context_section, _scan_context_content, _strip_yaml_frontmatter, _truncate_content,
+    )
+
+    by_kind: dict[str, list] = {}
+    for kind, label, path, content in candidates:
+        by_kind.setdefault(kind, []).append((label, path, content))
+
+    for label, path, content in by_kind.get("hermes_md", ()):
+        if content:
+            return _context_section(_strip_yaml_frontmatter(content), label, ".hermes.md", path, context_length)
+
+    sections: list[str] = []
+    seen: set[str] = set()
+    for label, candidate, content in by_kind.get("agents_md", ()):
+        if content and content not in seen:
+            seen.add(content)
+            sections.append(_context_section(content, label, label, candidate, context_length))
+    if sections:
+        if len(sections) == 1:
+            return sections[0]
+        return _truncate_content("\n\n".join(sections), "AGENTS.md (directory chain)", context_length=context_length,
+                                 read_path=str(cwd / "AGENTS.md"))
+
+    for name, path, content in by_kind.get("claude_md", ()):
+        if content:
+            return _context_section(content, name, "CLAUDE.md", path, context_length)
+
+    cursorrules = "".join(
+        f"## {label}\n\n{_scan_context_content(content, label)}\n\n"
+        for label, _path, content in by_kind.get("cursorrules", ()) if content
+    )
+    if cursorrules:
+        return _truncate_content(cursorrules, ".cursorrules", context_length=context_length,
+                                 read_path=str(cwd / ".cursorrules"))
+    return ""
+
+
+def build_managed_executor_context_section(context_length, *, directory=None) -> list[str]:
+    context_cwd, candidates = executor_context_candidates(context_length, directory=directory)
+    return [render_executor_context(context_cwd, candidates, context_length)] if context_cwd else []

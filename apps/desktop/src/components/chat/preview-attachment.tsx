@@ -208,6 +208,12 @@ export function PreviewAttachment({ target }: { target: string }) {
     const requestTarget = target
     const requestCwd = cwd
     const owner = sessionId ? sessionFileOwnerScope(sessionId) : null
+    const isStale = () =>
+      !mountedRef.current ||
+      requestTokenRef.current !== requestToken ||
+      targetRef.current !== requestTarget ||
+      cwdRef.current !== requestCwd ||
+      sessionRef.current !== sessionId
 
     setOpening(true)
 
@@ -219,13 +225,7 @@ export function PreviewAttachment({ target }: { target: string }) {
         { includeLocalDirectory: true }
       )
 
-      if (
-        !mountedRef.current ||
-        requestTokenRef.current !== requestToken ||
-        targetRef.current !== requestTarget ||
-        cwdRef.current !== requestCwd ||
-        sessionRef.current !== sessionId
-      ) {
+      if (isStale()) {
         return
       }
 
@@ -241,13 +241,7 @@ export function PreviewAttachment({ target }: { target: string }) {
 
       openPreview(preview, storedId, runtimeId, owner?.profile)
     } catch (error) {
-      if (
-        !mountedRef.current ||
-        requestTokenRef.current !== requestToken ||
-        targetRef.current !== requestTarget ||
-        cwdRef.current !== requestCwd ||
-        sessionRef.current !== sessionId
-      ) {
+      if (isStale()) {
         return
       }
 

@@ -366,6 +366,17 @@ def _apply_claude_code_refusal_if_applicable(result: object, agent: object, refu
     result["failure_retryable"] = False
 
 
+def _attach_delivery_producers(common: dict[str, Any], result: dict[str, Any], agent: Any) -> None:
+    if "delivery_producers" not in result:
+        return
+    from agent.runtime_cwd import scoped_session_cwd
+    from tools.terminal_tool import get_session_cwd
+
+    task_id = getattr(agent, "_current_task_id", None)
+    cwd = (get_session_cwd(task_id) if task_id else None) or scoped_session_cwd()
+    common.update(delivery_producers=result["delivery_producers"], delivery_cwd=cwd)
+
+
 class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     """Per-turn collaborator carrying ``GatewayRunner._run_agent_inner``'s tool-progress callbacks."""
 
@@ -1901,13 +1912,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     "agent_persisted": _agent_persisted_flag(result, agent)}
         final_response = self._append_auto_media_tags(final_response, result, agent_history, history_media_paths)
         media_meta = {"auto_media_suffix": result["auto_media_suffix"]} if "auto_media_suffix" in result else {}
-        if "delivery_producers" in result:
-            from agent.runtime_cwd import scoped_session_cwd
-            from tools.terminal_tool import get_session_cwd
-
-            task_id = getattr(agent, "_current_task_id", None)
-            cwd = (get_session_cwd(task_id) if task_id else None) or scoped_session_cwd()
-            common.update(delivery_producers=result["delivery_producers"], delivery_cwd=cwd)
+        _attach_delivery_producers(common, result, agent)
         # Auto-titling runs at TURN START (agent/turn_context.py) from the user's message alone, so a
         # failed/interrupted turn is still titled.
         return {
