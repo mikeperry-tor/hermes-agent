@@ -480,3 +480,52 @@ def test_computer_use_js_programs_disabled_when_executor_only(managed, monkeypat
     with pytest.raises(ValueError, match="bot_desktop.executor_only"):
         program._start()
     assert not called
+
+
+def test_executor_only_browser_exec_enforces_approval_guard_without_host_workspace(managed, monkeypatch):
+    import json
+    from approval import context as approval_context
+    from browser import exec_workspace
+    from tools import browser_use_cli, browser_use_executor
+
+    dispatched = []
+    monkeypatch.setattr(
+        browser_use_executor,
+        "execute",
+        lambda *args, **kwargs: (dispatched.append((args, kwargs)), json.dumps({"success": True}))[1],
+    )
+    monkeypatch.setattr(
+        exec_workspace.WorkspaceSnapshot,
+        "read",
+        classmethod(lambda cls, *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not read host workspace"))),
+    )
+
+    # Cron deny blocks before reaching the executor.
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    monkeypatch.delenv("HERMES_EXEC_ASK", raising=False)
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    denied = json.loads(browser_use_cli.browser_exec("print('hi')"))
+    assert "BLOCKED" in denied["error"]
+    assert dispatched == []
+
+    # Guard denials (such as guardian/user refusal) also block without dispatching.
+    seen_guards = []
+
+    def fake_guard(code, env_type, **kwargs):
+        seen_guards.append((code, env_type, kwargs))
+        return {"approved": False, "message": "denied by guardian"}
+
+    monkeypatch.setattr(browser_use_cli, "check_execute_code_guard", fake_guard)
+    refused = json.loads(browser_use_cli.browser_exec("print('check')"))
+    assert "denied by guardian" in refused["error"]
+    assert seen_guards == [("print('check')", "local", {"tool": "browser_exec"})]
+    assert dispatched == []
+
+    # Approved calls dispatch cleanly to the executor without touching host workspace.
+    cleared = []
+    monkeypatch.setattr(browser_use_cli, "clear_current_thread_interrupt", lambda: cleared.append(True))
+    monkeypatch.setattr(browser_use_cli, "check_execute_code_guard", lambda *_a, **_kw: {"approved": True, "user_approved": True})
+    allowed = json.loads(browser_use_cli.browser_exec("print('ok')"))
+    assert allowed["success"] is True
+    assert cleared == [True]
+    assert len(dispatched) == 1
