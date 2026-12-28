@@ -5,6 +5,7 @@ from unittest.mock import Mock
 from plugins.browser.browser_use import provider as browser_use_provider
 from browser import session as bs
 from browser import session_cloud as bs_cloud
+from browser import supervisor as browser_supervisor
 
 
 def _isolate_browser_state(monkeypatch):
@@ -82,13 +83,18 @@ def test_expired_cloud_session_is_replaced_without_reusing_dead_cdp(monkeypatch)
     }
     monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: provider)
     monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
-    monkeypatch.setattr("browser.session_cdp.stop_cdp_supervisor", lambda key: events.append(("stop", key)))
+    registry = browser_supervisor._SupervisorRegistry()
+    supervisor = Mock()
+    supervisor.stop.side_effect = lambda: events.append(("stop", "task-1"))
+    registry._by_task["task-1"] = supervisor
+    monkeypatch.setattr(browser_supervisor, "SUPERVISOR_REGISTRY", registry)
 
     session = bs.get_session_info("task-1")
 
     assert session["bb_session_id"] == "browser-session-new"
     assert session["cdp_url"] == "ws://browser-use.example/devtools/browser/new"
     assert bs._active_sessions["task-1"] is session
+    assert registry.get("task-1") is None
     assert "task-1" in bs._session_last_activity
     # The supervisor WebSocket on the dead endpoint closes first, then the provider session, and only
     # then is the replacement created: nothing keeps driving the expired CDP URL.
