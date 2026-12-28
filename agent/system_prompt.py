@@ -311,7 +311,8 @@ def _tool_guidance_block(agent: Any) -> Optional[str]:
             skill_manage_available="skill_manage" in names,
         )
     # Resolve from the current schema even after a policy or model refresh.
-    kanban_guidance = _pb.build_kanban_guidance(names) if owned_kanban_task() else None
+    from agent.prompt_refresh import build_kanban_guidance  # health: allow PLC0415 -- avoid system_prompt -> prompt_refresh cycle
+    kanban_guidance = build_kanban_guidance(names) if owned_kanban_task() else None
     tool_guidance = [
         memory_guidance,
         SESSION_SEARCH_GUIDANCE if "session_search" in names else None,

@@ -101,7 +101,7 @@ def _frozen_tool_names(registered: set) -> frozenset:
 
 def _publish_tool_snapshot(
     agent, new_defs: list, new_names: set, *, snapshot_generation: int, built_generation: int, selection: tuple,
-    staged_engine_names: set, content_aware: bool, prefix_registered: Optional[set], built_backend: str,
+    staged_engine_names: set, content_aware: bool, prefix_registered: Optional[set], permitted, built_backend: str,
     undo: Optional[dict], staged_memory_names: Optional[set] = None) -> Optional[tuple[set, bool]]:
     """Single atomic read-diff-publish under ``_agent_tools_lock`` so ``added`` matches what
     was published and a stale (older-generation) rebuild can't overwrite a newer one. Returns
@@ -291,7 +291,8 @@ def refresh_agent_mcp_tools(
             agent, new_defs, new_names, snapshot_generation=snapshot_generation, built_generation=built_generation,
             selection=selection, staged_engine_names=staged_engine_names,
             staged_memory_names=staged_memory_names,
-            content_aware=content_aware, prefix_registered=prefix_registered, built_backend=built_backend, undo=undo)
+            content_aware=content_aware, prefix_registered=prefix_registered, permitted=permitted,
+            built_backend=built_backend, undo=undo)
         if outcome is not None:
             added, repin = outcome
             if repin:

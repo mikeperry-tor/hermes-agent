@@ -1531,9 +1531,7 @@ def _adopt_live_compression_child(
 
         def row_getter(_db: Any, sid: str) -> Optional[dict[str, Any]]:
             record = store.sessions.get(sid)
-            return None if record is None else {
-                "ended_at": record.ended_at, "system_prompt": record.system_prompt, "model_config": record.model_config,
-            }
+            return None if record is None else {"ended_at": record.ended_at, "system_prompt": record.system_prompt, "model_config": record.model_config}
 
         def loader(_db: Any, sid: str) -> list[dict[str, Any]]:
             return _read_conversation(store, sid)
@@ -2961,11 +2959,9 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str, tool_und
             "compaction tool-definition refresh failed; keeping the session's existing tool snapshot", exc_info=True
         )
 
-    # Rebuild to propagate prompt changes to long sessions. Preserve object identity when the bytes
-    # are unchanged for backends that use it for their KV cache.
+    # Rebuild to propagate prompt changes; keep object identity on byte equality for KV caches.
     from agent.prompt_refresh import build_prompt_with_policy
-    rebuilt_system_prompt, policy = build_prompt_with_policy(agent, system_message)
-    agent._prompt_managed_tools = policy
+    rebuilt_system_prompt, agent._prompt_managed_tools = build_prompt_with_policy(agent, system_message)
     if cached_system_prompt is not None and rebuilt_system_prompt == cached_system_prompt:
         new_system_prompt = agent._cached_system_prompt = cached_system_prompt
         from agent.system_prompt import reconstruct_static_prefix
