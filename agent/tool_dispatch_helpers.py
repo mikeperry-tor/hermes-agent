@@ -339,16 +339,18 @@ class BatchAdmission(NamedTuple):
     barrier: Optional[str] = None
 
 
-def _batch_admission(tool_call, execution_cwd: Optional[Path], *, agent=None) -> tuple[str, list[Path], bool] | None:
+def _batch_admission(tool_call, execution_cwd: Optional[Path], *, agent=None, ssh_paths: bool = False
+                     ) -> tuple[str, list[Path], bool] | None:
     """Compatibility view of ``_classify_batch_admission``: ``None`` = sequential barrier, else
     ``(effective_name, scoped_paths, is_writer)``."""
-    admission = _classify_batch_admission(tool_call, execution_cwd, agent=agent)
+    admission = _classify_batch_admission(tool_call, execution_cwd, agent=agent, ssh_paths=ssh_paths)
     if admission.barrier is not None:
         return None
     return admission.name, list(admission.paths), admission.is_writer
 
 
-def _classify_batch_admission(tool_call, execution_cwd: Optional[Path], *, agent=None) -> BatchAdmission:
+def _classify_batch_admission(tool_call, execution_cwd: Optional[Path], *, agent=None, ssh_paths: bool = False
+                              ) -> BatchAdmission:
     """Classify one call for the batch planner (see ``BatchAdmission``)."""
     tool_name = tool_call.function.name
     if tool_name in _NEVER_PARALLEL_TOOLS:
@@ -377,6 +379,8 @@ def _classify_batch_admission(tool_call, execution_cwd: Optional[Path], *, agent
     if _requires_extended_tool_deadline(name):
         return BatchAdmission(name, barrier=SERIAL_EXTENDED_DEADLINE)
     if name in _PATH_SCOPED_TOOLS:
+        if ssh_paths:
+            return BatchAdmission(name, barrier=SERIAL_UNKNOWN_SCOPE)
         scoped = _extract_parallel_scope_paths(name, args, execution_cwd=execution_cwd)
         if not scoped:
             return BatchAdmission(name, barrier=SERIAL_UNKNOWN_SCOPE)
@@ -394,6 +398,7 @@ def _plan_tool_batch_segments(
     execution_cwd: Optional[Path] = None,
     trace: Optional[list[dict[str, Any]]] = None,
     log_trace: bool = False,
+    task_id: str | None = None,
 ) -> list[tuple]:
     """Split a tool-call batch into ordered ``("parallel"|"sequential", calls)`` segments.
 
@@ -411,6 +416,14 @@ def _plan_tool_batch_segments(
     demoted because its run held only itself. Call positions and codes only, never arguments or
     paths. It never changes the plan.
     """
+    from terminal_backends.workspace_paths import uses_ssh_for_task
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable
+
+    # Only the executor can tell whether two SSH spellings name the same file.
+    try:
+        ssh_paths = task_id is not None and uses_ssh_for_task(task_id)
+    except TerminalPolicyUnavailable:
+        ssh_paths = True
     segments: list[tuple] = []
     current: list = []
     current_indices: list[int] = []
@@ -433,7 +446,7 @@ def _plan_tool_batch_segments(
         current, current_indices, reserved_paths = [], [], []
 
     for index, tool_call in enumerate(tool_calls):
-        admission = _classify_batch_admission(tool_call, execution_cwd, agent=agent)
+        admission = _classify_batch_admission(tool_call, execution_cwd, agent=agent, ssh_paths=ssh_paths)
         if admission.barrier is not None:
             explained[index] = {"index": index, "reason": admission.barrier}
             _close_parallel()
@@ -563,10 +576,12 @@ def _extract_landed_file_mutation_paths(
     tool_name: str,
     args: dict[str, Any],
     result: Any,
+    *,
+    report_only: bool = False,
 ) -> list[str]:
     """Concrete file paths a successful mutation reports (``files_modified`` /
     ``resolved_path`` in the JSON result), falling back to the declared targets."""
-    targets = _extract_file_mutation_targets(tool_name, args)
+    targets = [] if report_only else _extract_file_mutation_targets(tool_name, args)
     if tool_name not in _FILE_MUTATING_TOOLS or not isinstance(result, str):
         return targets
     try:
@@ -575,6 +590,10 @@ def _extract_landed_file_mutation_paths(
         return targets
     if not isinstance(data, dict):
         return targets
+    if isinstance(files_landed := data.get("files_landed"), list):
+        return [path for path in files_landed if isinstance(path, str) and path]
+    if report_only:
+        return []
     files = data.get("files_modified")
     landed = [str(p) for p in files if p] if isinstance(files, list) else []
     resolved = data.get("resolved_path")
