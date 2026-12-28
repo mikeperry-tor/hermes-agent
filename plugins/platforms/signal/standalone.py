@@ -2,11 +2,12 @@
 signal-cli JSON-RPC with Signal formatting, attachment batching and the process-wide rate-limit
 scheduler shared with the gateway adapter. Wired as the plugin's ``standalone_sender_fn``."""
 
+import asyncio
 import logging
-import os
 import time
 
 from plugins.platforms.signal import signal_rate_limit as rl
+from plugins.platforms.signal.adapter import _attachment_batches, _encode_batch
 from plugins.platforms.signal.signal_format import markdown_to_signal
 from gateway.platforms.base import describe_proxy_error, env_proxy_for_redaction  # httpx reads HTTPS_PROXY itself
 from gateway.outbound.senders import _error, _success
@@ -59,26 +60,21 @@ async def _send_signal(extra, chat_id, message, media_files=None):
         http_url, account = extra.get("http_url", "http://127.0.0.1:8080").rstrip("/"), extra.get("account", "")
         if not account:
             return {"error": "Signal account not configured"}
-        valid_media = media_files or []
-        attachment_paths = []
-        for media_path, _is_voice in valid_media:
-            if os.path.exists(media_path):
-                attachment_paths.append(media_path)
-            else:
-                logger.warning("Signal media file not found, skipping: %s", media_path)
-        # No attachments still means one (text-only) batch; text rides on batch #0 only.
-        per_batch = rl.SIGNAL_MAX_ATTACHMENTS_PER_MSG
-        att_batches = [attachment_paths[i:i + per_batch] for i in range(0, len(attachment_paths), per_batch)] or [[]]
-        n_batches, (plain_text, text_styles) = len(att_batches), markdown_to_signal(message)
+        media = media_files or []
+        batches = await asyncio.to_thread(_attachment_batches, media, rl.SIGNAL_MAX_ATTACHMENTS_PER_MSG) if media else []
+        plain_text, text_styles = markdown_to_signal(message)
+        n_batches = len(batches) or 1
         recipient = {"groupId": chat_id[6:]} if chat_id.startswith("group:") else {"recipient": [chat_id]}
 
-        async def _rpc_send(text, *, id_prefix, timeout, attachments=None, styled=False):
+        async def _rpc_send(text, *, id_prefix, timeout, attachments=None, styled=False, voice=False):
             params = {"account": account, "message": text, **recipient}
             if styled and text and text_styles:
                 params["textStyle" if len(text_styles) == 1 else "textStyles"] = (
                     text_styles[0] if len(text_styles) == 1 else text_styles)
             if attachments:
                 params["attachments"] = attachments
+                if voice:
+                    params["voiceNote"] = True
             payload = {"jsonrpc": "2.0", "method": "send", "params": params,
                        "id": f"{id_prefix}_{int(time.time() * 1000)}"}
             async with httpx.AsyncClient(timeout=timeout) as client:
@@ -86,35 +82,41 @@ async def _send_signal(extra, chat_id, message, media_files=None):
 
         async def _post(batch_attachments, batch_message):
             resp = await _rpc_send(batch_message, id_prefix="send", attachments=batch_attachments, styled=True,
+                                   voice=voice_note,
                                    timeout=rl._signal_send_timeout(len(batch_attachments)))
             resp.raise_for_status()
             return resp.json()
         scheduler = rl.get_scheduler()
         logger.info("send_message Signal: scheduler state=%s, %d attachment(s) in %d batch(es)",
-                    scheduler.state(), len(attachment_paths), n_batches)
-        failed_batches: list[int] = []
-        for idx, att_batch in enumerate(att_batches):
+                    scheduler.state(), len(media), n_batches)
+        warnings = []
+        attempted = delivered = 0
+        for idx, (voice_note, paths) in enumerate(batches or [(False, [])]):
+            att_batch, skipped = await asyncio.to_thread(
+                _encode_batch, paths, voice_note=voice_note) if paths else ([], [])
+            warnings.extend(skipped)
+            if not att_batch and (attempted or idx + 1 < n_batches or not plain_text.strip()):
+                continue
             n = len(att_batch)
             if n > 0 and (estimated := scheduler.estimate_wait(n)) >= rl.SIGNAL_BATCH_PACING_NOTICE_THRESHOLD:
                 # Best-effort one-shot RPC for a user-facing pacing notice.
                 try:
-                    await _rpc_send(f"(More images coming — pausing ~{rl._format_wait(estimated)} "
+                    await _rpc_send(f"(More attachments coming, pausing ~{rl._format_wait(estimated)} "
                                     f"for Signal rate limit, batch {idx + 1}/{n_batches}.)", id_prefix="notice", timeout=30.0)
                 except Exception as _e:
                     logger.warning("Signal: inline notice failed: %s", describe_proxy_error(_e, env_proxy_for_redaction(http_url)) or _e)
-            outcome = await _signal_send_batch(_post, scheduler, rl, idx, n_batches, att_batch, plain_text if idx == 0 else "", http_url)
+            outcome = await _signal_send_batch(
+                _post, scheduler, rl, idx, n_batches, att_batch, plain_text if not attempted else "", http_url)
+            del att_batch
+            attempted += 1
             if outcome is False:
-                failed_batches.append(idx + 1)
+                warnings.append(f"Signal batch {idx + 1}/{n_batches} failed after retries")
             elif outcome is not None:
-                return outcome
-        warnings = []
-        if len(attachment_paths) < len(valid_media):
-            warnings.append("Some media files were skipped (not found on disk)")
-        if failed_batches:
-            warnings.append(f"Signal rate-limited {len(failed_batches)} batch(es) "
-                            f"(#{', #'.join(str(b) for b in failed_batches)})")
-        if failed_batches and len(failed_batches) == n_batches:
-            return _error(f"Signal: every batch ({n_batches}) hit rate limit; no attachments delivered")
+                return dict(outcome, warnings=warnings) if warnings else outcome
+            else:
+                delivered += 1
+        if not delivered:
+            return _error("Signal: " + ("; ".join(warnings) or "no text or attachments to send"))
         # Result-safe chat identifier for tool transcripts/log consumers.
         return _success("signal", "group:***" if str(chat_id).startswith("group:") else chat_id, warnings)
     except Exception as e:
@@ -122,6 +124,7 @@ async def _send_signal(extra, chat_id, message, media_files=None):
 
 
 async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_files=None, force_document=False):
-    """``standalone_sender_fn``: attachments ride the JSON-RPC ``attachments`` param (thread_id and
-    force_document have no Signal equivalent)."""
+    """Send explicit voice notes unless the caller requests documents."""
+    if force_document and media_files:
+        media_files = [(path, False) for path, _ in media_files]
     return await _send_signal(getattr(pconfig, "extra", None) or {}, chat_id, message, media_files=media_files)
