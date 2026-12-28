@@ -17,7 +17,7 @@ def test_a_device_action_ignores_this_machines_bot_desktop(monkeypatch):
     seen = []
 
     @contextlib.contextmanager
-    def backend_for_call(session_id, device_task=None):
+    def backend_for_call(session_id, device_task=None, *, requested_mode=None):
         seen.append(device_task)
         yield object()
     monkeypatch.setattr(cu, "_backend_for_call", backend_for_call)
