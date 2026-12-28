@@ -1165,6 +1165,12 @@ def _execute_required_browser(code: str, session: str, timeout_s: int, task_id: 
         return tool_error("Invalid session name: use 1-64 letters, digits, dashes or underscores")
     if blocked := _code_url_verdict(code, force_local=True).blocked:
         return tool_error(blocked)
+    guard = check_execute_code_guard(code, "local", tool="browser_exec")
+    if not guard.get("approved", False):
+        return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
+                          user_summary=guard.get("user_summary"))
+    if guard.get("user_approved"):  # a stale interrupt from the approval wait must not kill the approved run
+        clear_current_thread_interrupt()
     from tools.browser_use_executor import execute  # health: allow PLC0415 -- keep browser_use_cli import lean and avoid cycles
     _exec_local_engine.set("local")
     return execute(_backend_cache_key(task_id, session), code, session, timeout_s, task_id)
