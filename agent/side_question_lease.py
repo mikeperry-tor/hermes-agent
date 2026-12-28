@@ -102,7 +102,16 @@ def issue_side_question_token(
 
     if is_unattended_turn(agent) or not _consented_plugin_loaded():
         return None
-    capture = capture_turn(agent, messages, turn_id)
+    from agent.tool_snapshot import _agent_tools_lock
+    from tools.context import managed_disabled_tools
+    from tools.toolsets import managed_tool_policy_key, managed_tool_snapshot_key
+
+    with _agent_tools_lock:
+        policy = managed_tool_snapshot_key(agent)
+        if (policy != managed_tool_policy_key(managed_disabled_tools())
+                or getattr(agent, "_prompt_managed_tools", []) != policy):
+            return None
+        capture = capture_turn(agent, messages, turn_id, managed_tool_policy=policy)
     token = secrets.token_urlsafe(24)
     now = time.monotonic()
     with _lock:
