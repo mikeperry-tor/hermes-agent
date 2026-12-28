@@ -225,7 +225,7 @@ def checkpoint_access(authority, live, ref):
     kwargs = _checkpoint_agent_kwargs(policy.config(authority, secrets=False))
     terminal = json.loads(policy.terminal_json)
 
-    def access():
+    def access(*, allow_host_listing: bool = False):
         from agent.checkpoints.manager import CheckpointManager
         mgr = CheckpointManager(enabled=bool(kwargs['checkpoints_enabled']), **{
             key[len('checkpoint_'):]: value for key, value in kwargs.items() if key.startswith('checkpoint_')})
@@ -235,7 +235,7 @@ def checkpoint_access(authority, live, ref):
         from terminal_backends.terminal_scope import reset_terminal_scope
         token = bind_terminal_policy(terminal, profile_home=authority.profile_id)
         try:
-            return mgr, policy.cwd, mgr.unsupported_backend_reason(task_id)
+            return mgr, policy.cwd, mgr.unsupported_backend_reason(task_id, allow_host_listing=allow_host_listing)
         finally:
             reset_terminal_scope(token)
     return access
@@ -271,6 +271,15 @@ async def rollback(connection, ref, params, *, kind):
         mgr, cwd, refusal = access()
         if not mgr.enabled and kind in ('list', 'session_diff'):
             return {'enabled': False, 'checkpoints': []} if kind == 'list' else {'enabled': False}
+        workspace_refusal = access(allow_host_listing=True)[2] if refusal else None
+        if kind == 'list' and workspace_refusal:
+            if params.get('undo_since') is not None:
+                return {'enabled': True, 'checkpoints': []}
+            raise AuthorityRefusal('unsupported_terminal_backend', field='checkpoint', detail=workspace_refusal)
+        if workspace_refusal and kind == 'diff':
+            raise AuthorityRefusal('unsupported_terminal_backend', field='checkpoint', detail=workspace_refusal)
+        if workspace_refusal and kind == 'restore':
+            return {'success': False, 'error': workspace_refusal}
         if kind == 'list':
             # The TUI renders ``message``; the manager calls it ``reason``.
             listed = {'enabled': True, 'checkpoints': [
@@ -310,9 +319,9 @@ async def rollback(connection, ref, params, *, kind):
             if rendered := render_diff(raw, 80):
                 payload['rendered'] = rendered
             return payload
+        # Main's whole-tree /rollback keeps the user's hand-edits unless ``--all`` (``all``) says otherwise.
         if refusal:
             return {'success': False, 'error': refusal}
-        # Main's whole-tree /rollback keeps the user's hand-edits unless ``--all`` (``all``) says otherwise.
         from agent.checkpoints.undo_hint import checkpoint_taken_at
         taken.append(checkpoint_taken_at(cwd, target))
         return mgr.restore(cwd, target, file_path=file_path or None,

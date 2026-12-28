@@ -16,10 +16,11 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
+import posixpath
 import secrets
 import time
 from abc import ABC, abstractmethod
-from typing import Optional, Dict
+from typing import Callable, Dict, NamedTuple, Optional
 from pathlib import Path
 
 from pm import paths as pm_paths, user_facing
@@ -40,9 +41,12 @@ from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.utf16 import read_page_snippet
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
+from tools.file_operations_ssh_path import SSHFileOpsMixin, SSHPathState, read_ssh_utf16_output
+from tools.file_operations_ssh_search import run_ssh_search
 from tools.builtin.files import native as _native_io
 
 logger = logging.getLogger(__name__)
+
 
 # --- Binary-content identification -------------------------------------------
 
@@ -491,7 +495,8 @@ class Shell:
                     return expand_result.stdout.strip() + path[1 + len(username):]
         return path
 
-    def fenced_read(self, body: str, *more: str) -> tuple[Optional[list[str]], Optional[int], ExecuteResult]:
+    def fenced_read(self, body: str, *more: str, stdin_data: str | None = None
+                    ) -> tuple[Optional[list[str]], Optional[int], ExecuteResult]:
         """Run BODY, then each of MORE, each in its own sentinel-delimited segment; return (those
         segments, BODY's exit status, reply).
 
@@ -510,7 +515,10 @@ class Shell:
         rest = "".join(f"{mark}; {cmd}; " for cmd in more)
         # xtrace off first: a traced ``+ echo <sentinel>`` line is an extra separator, and the
         # traces of the transport commands would land inside the payload segments.
-        result = self.run(f"{{ set +x; }} 2>/dev/null; {mark}; {body}; __hb=$?; {rest}{mark}; echo $__hb")
+        result = self.run(
+            f"{{ set +x; }} 2>/dev/null; {mark}; {body}; __hb=$?; {rest}{mark}; echo $__hb",
+            stdin_data=stdin_data,
+        )
         segments = _split_segments(result.stdout or "", sentinel)
         if len(segments) != len(more) + 3:
             return None, None, result
@@ -520,7 +528,7 @@ class Shell:
             return segments[1:-1], None, result
 
 
-class ShellFileOperations(FileOperations):
+class ShellFileOperations(SSHFileOpsMixin, FileOperations):
     """File operations over any terminal backend exposing ``execute(command, cwd)``
     returning ``{"output": str, "returncode": int}``.
 
@@ -562,8 +570,8 @@ class ShellFileOperations(FileOperations):
     def _head(self, path: str, nbytes: int) -> ExecuteResult:
         return self.shell.run(f"head -c {nbytes} {self.shell.quote(path)} 2>/dev/null")
 
-    def _fenced_read(self, body: str, *more: str) -> tuple[Optional[list[str]], Optional[int], ExecuteResult]:
-        return self.shell.fenced_read(body, *more)
+    def _fenced_read(self, body: str, *more: str, stdin_data: str | None = None):
+        return self.shell.fenced_read(body, *more, stdin_data=stdin_data)
 
     @staticmethod
     def _matches_size(data: bytes, size_segment: str) -> bool:
@@ -983,29 +991,35 @@ class ShellFileOperations(FileOperations):
         (``b'\\xfe\\xff'``) embedded in a ``-c`` program. ``exec`` decodes
         and runs it unchanged.
         """
+        return self._exec(self._python_snippet_command(snippet, py or self._python_interpreter_cmd()))
+
+    @staticmethod
+    def _python_snippet_command(snippet: str, py: str) -> str:
         encoded = base64.b64encode(snippet.encode("utf-8")).decode("ascii")
-        if py is None:
-            py = self._python_interpreter_cmd()
-        return self._exec(
-            f"{py} -c \"import base64; exec(base64.b64decode('{encoded}').decode())\""
-        )
+        return f"{py} -c \"import base64; exec(base64.b64decode('{encoded}').decode())\""
 
     def _try_read_utf16(self, path: str, offset: int, limit: int,
-                        file_size: int) -> Optional[ReadResult]:
+                        file_size: int, *, ssh_state: SSHPathState | None = None) -> Optional[ReadResult]:
         """Read ``path`` as UTF-16 transcoded to UTF-8, or None (caller falls back
         to the binary-file error). Skips known-binary extensions and files over
         10 MiB. ``path`` must already be expanded."""
         if has_binary_extension(path) or file_size > self._UTF16_MAX_BYTES:
             return None
-        snippet = read_page_snippet(
-            path, offset, limit, max_bytes=self._UTF16_MAX_BYTES, sample_bytes=self._UTF16_SAMPLE_BYTES)
-        result = self._exec_python_snippet(snippet)
-        if result.exit_code != 0 and "python3" in (result.stdout or ""):
-            result = self._exec_python_snippet(snippet, py="python")
-
-        stdout = _strip_terminal_fence_leaks(result.stdout or "")
+        if ssh_state is not None:
+            stdout = read_ssh_utf16_output(self, path, offset, limit, ssh_state)
+            if stdout is None:
+                return None
+        else:
+            snippet = read_page_snippet(
+                path, offset, limit, max_bytes=self._UTF16_MAX_BYTES, sample_bytes=self._UTF16_SAMPLE_BYTES)
+            result = self._exec_python_snippet(snippet)
+            if result.exit_code != 0 and "python3" in (result.stdout or ""):
+                result = self._exec_python_snippet(snippet, py="python")
+            if result.exit_code != 0:
+                return None
+            stdout = _strip_terminal_fence_leaks(result.stdout or "")
         marker = stdout.find("HERMES_UTF16:OK")
-        if result.exit_code != 0 or marker < 0:
+        if marker < 0:
             return None
         payload = stdout[marker + len("HERMES_UTF16:OK"):].strip()
         try:
@@ -1419,60 +1433,44 @@ class ShellFileOperations(FileOperations):
             file_size=file_size, truncated=truncated, hint=hint,
             truncated_lines=True if truncated_lines else None)
 
-    def _unicode_variant_match(self, path: str) -> Optional[str]:
-        """On-disk spelling of a file whose name is unicode-equivalent to ``path``
-        (``filename_match_key``). Returns the entry only when EXACTLY one
-        matches — several candidates = homoglyph collision, guessing would read the
-        wrong file."""
-        dir_path = os.path.dirname(path) or "."
-        filename = os.path.basename(path)
-        if not filename:
-            return None
-        target = filename_match_key(filename)
-        ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(dir_path)} 2>/dev/null")
-        if ls_result.exit_code != 0 or not ls_result.stdout.strip():
-            return None
-        candidates = [
-            entry for entry in _strip_terminal_fence_leaks(ls_result.stdout).splitlines()
-            if entry and entry != filename and filename_match_key(entry) == target]
-        if len(candidates) == 1:
-            return os.path.join(dir_path, candidates[0]) if dir_path != "." or "/" in path else candidates[0]
-        return None
-
-    def _suggest_similar_files(self, path: str) -> ReadResult:
+    def _suggest_similar_files(self, path: str, *, ssh_path: bool = False) -> ReadResult:
         """"File not found" result listing up to 5 similar names from the same directory."""
-        dir_path = os.path.dirname(path) or "."
-        filename = os.path.basename(path)
-        basename_no_ext = os.path.splitext(filename)[0].lower()
-        ext = os.path.splitext(filename)[1].lower()
+        path_module = posixpath if ssh_path else os.path
+        dir_path = path_module.dirname(path) or "."
+        filename = path_module.basename(path)
+        basename_no_ext = path_module.splitext(filename)[0].lower()
+        ext = path_module.splitext(filename)[1].lower()
         lower_name = filename.lower()
-        ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(dir_path)} 2>/dev/null | head -50")
+        if ssh_path:
+            entries = self._ssh_directory_names(dir_path, 50)
+        else:
+            ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(dir_path)} 2>/dev/null | head -50")
+            entries = ls_result.stdout.strip().split('\n') if ls_result.exit_code == 0 else []
         scored: list = []  # (score, filepath) — higher is better
-        if ls_result.exit_code == 0 and ls_result.stdout.strip():
-            for f in ls_result.stdout.strip().split('\n'):
-                if not f:
-                    continue
-                lf = f.lower()
-                score = 0
-                if lf == lower_name:
-                    score = 100
-                elif os.path.splitext(f)[0].lower() == basename_no_ext:  # config.yml vs config.yaml
-                    score = 90
-                elif lf.startswith(lower_name) or lower_name.startswith(lf):
-                    score = 70
-                elif lower_name in lf:
-                    score = 60
-                elif lf in lower_name and len(lf) > 2:
-                    score = 40
-                elif ext and os.path.splitext(f)[1].lower() == ext:
-                    common = set(lower_name) & set(lf)
-                    if len(common) >= max(len(lower_name), len(lf)) * 0.4:
-                        score = 30
-                # Near-miss spelling (AGENT.md -> AGENTS.md) the substring checks miss.
-                if score == 0 and difflib.SequenceMatcher(None, lower_name, lf).ratio() >= 0.8:
-                    score = 50
-                if score > 0:
-                    scored.append((score, os.path.join(dir_path, f)))
+        for f in entries:
+            if not f:
+                continue
+            lf = f.lower()
+            score = 0
+            if lf == lower_name:
+                score = 100
+            elif path_module.splitext(f)[0].lower() == basename_no_ext:  # config.yml vs config.yaml
+                score = 90
+            elif lf.startswith(lower_name) or lower_name.startswith(lf):
+                score = 70
+            elif lower_name in lf:
+                score = 60
+            elif lf in lower_name and len(lf) > 2:
+                score = 40
+            elif ext and path_module.splitext(f)[1].lower() == ext:
+                common = set(lower_name) & set(lf)
+                if len(common) >= max(len(lower_name), len(lf)) * 0.4:
+                    score = 30
+            # Near-miss spelling (AGENT.md -> AGENTS.md) the substring checks miss.
+            if score == 0 and difflib.SequenceMatcher(None, lower_name, lf).ratio() >= 0.8:
+                score = 50
+            if score > 0:
+                scored.append((score, path_module.join(dir_path, f)))
         scored.sort(key=lambda x: -x[0])
         return ReadResult(error=f"File not found: {path}", not_found=True,
                           similar_files=[fp for _, fp in scored[:5]])
@@ -1862,7 +1860,8 @@ class ShellFileOperations(FileOperations):
     # --- PATCH (replace mode) -----------------------------------------------
 
     def _no_match_result(self, path: str, content: str, old_string: str,
-                         new_string: str, match_count: int, error: Optional[str]) -> PatchResult:
+                         new_string: str, match_count: int, error: Optional[str],
+                         *, hint_text: Callable[[str], str] | None = None) -> PatchResult:
         """PatchResult for a failed fuzzy match. Already-applied detection first: the
         most common production failure is a re-send of an edit that already landed,
         and a success-shaped no-op stops the model burning turns on re-reads.
@@ -1875,6 +1874,8 @@ class ShellFileOperations(FileOperations):
                     f"File already contains the target text — the edit "
                     f"appears to be already applied to {path}. No write "
                     "performed; do not re-send this patch."))
+        if hint_text is not None and hint_text(content) != content:
+            return PatchResult(error="The SSH edit could not find a unique match in text that contains redactions.")
         err_msg = error or f"Could not find match for old_string in {path}"
         try:
             err_msg += format_no_match_hint(err_msg, match_count, old_string, content)
@@ -1904,10 +1905,26 @@ class ShellFileOperations(FileOperations):
                 "The patch did not persist. Re-read the file and try again."))
         return None
 
+    def _prepare_patch_replace(self, path: str, raw_content: str, old_string: str, new_string: str,
+                               replace_all: bool, *, hint_text: Callable[[str], str] | None = None,
+                               strip_bom: bool = True
+                               ) -> tuple[str | None, PatchResult]:
+        content = _strip_bom(raw_content)[0] if strip_bom else raw_content
+        from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace  # health: allow PLC0415 -- lazy import matches sibling patch helpers
+        correction_notes = []
+        new_content, match_count, strategy, error = fuzzy_find_and_replace(
+            content, old_string, new_string, replace_all, correction_notes=correction_notes,
+            keep_line_endings=True)
+        if error or match_count == 0:
+            return None, self._no_match_result(
+                path, content, old_string, new_string, match_count, error, hint_text=hint_text)
+        return new_content, PatchResult(
+            success=True, files_modified=[path],
+            note="\n".join(n for n in (*correction_notes, boundary_note([strategy])) if n) or None)
+
     def patch_replace(self, path: str, old_string: str, new_string: str,
                       replace_all: bool = False) -> PatchResult:
-        """Replace text in a file using fuzzy matching (``old_string`` must be
-        unique unless ``replace_all``). Returns a PatchResult with diff + lint."""
+        """Replace text in a file using fuzzy matching."""
         path = self._expand_path(path)
         denied = get_write_denied_error(path)
         if denied:
@@ -1921,31 +1938,21 @@ class ShellFileOperations(FileOperations):
         # first-line match); the raw read becomes write_file's pre_content.
         utf16 = self._decode_utf16(data)  # mark already removed: a leading U+FEFF left is data
         raw_content = utf16[0] if utf16 else data.decode("utf-8", "surrogateescape")
-        content = raw_content if utf16 else _strip_bom(raw_content)[0]
-
-        from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
-        correction_notes = []
-        new_content, match_count, strategy, error = fuzzy_find_and_replace(
-            content, old_string, new_string, replace_all, correction_notes=correction_notes,
-            keep_line_endings=True)
-        if error or match_count == 0:
-            return self._no_match_result(path, content, old_string, new_string, match_count, error)
-        # Models send bare-LF old/new strings; the splice gave each replacement the
-        # endings of the lines it replaced and left every other byte as it was.
+        new_content, result = self._prepare_patch_replace(
+            path, raw_content, old_string, new_string, replace_all, strip_bom=not utf16)
+        if new_content is None:
+            return result
         write_result = self.write_file(path, new_content, pre_content=raw_content)
         if write_result.error:
             return PatchResult(error=f"Failed to write changes: {write_result.error}")
         verify_error = self._verify_patch_persisted(path, new_content)
         if verify_error is not None:
             return verify_error
-        # write_file already ran the lint delta on these bytes (pre = the raw read).
-        return PatchResult(
-            success=True, diff=self._unified_diff(content, new_content, path), files_modified=[path],
-            lint=write_result.lint,
-            note="\n".join(n for n in (*correction_notes, boundary_note([strategy])) if n) or None,
-            # From the internal write_file call, whose baseline was the pre-patch content.
-            lsp_diagnostics=write_result.lsp_diagnostics,
-            _writes=[(path, hashlib.sha256(data).hexdigest(), write_result._content_sha256)])
+        result.lint = write_result.lint
+        result.diff = self._unified_diff(_strip_bom(raw_content)[0], new_content, path)
+        result.lsp_diagnostics = write_result.lsp_diagnostics
+        result._writes = [(path, hashlib.sha256(data).hexdigest(), write_result._content_sha256)]
+        return result
 
     def patch_v4a(self, patch_content: str) -> PatchResult:
         """Apply a V4A format patch (``*** Begin Patch`` / ``*** Update File:`` /
@@ -1962,6 +1969,12 @@ class ShellFileOperations(FileOperations):
         return apply_v4a_operations(operations, self)
 
     # --- SEARCH -------------------------------------------------------------
+
+    def search_ssh(self, pattern: str, path: str, target: str, file_glob: str | None,
+                   limit: int, offset: int, output_mode: str, context: int,
+                   order: str, alternatives: tuple[str, ...] = ()) -> SearchResult:
+        return run_ssh_search(self, pattern, path, target, file_glob, limit, offset, output_mode, context, order,
+                              alternatives)
 
     def search(self, pattern: str, path: str = ".", target: str = "content",
                file_glob: Optional[str] = None, limit: int = 50, offset: int = 0,

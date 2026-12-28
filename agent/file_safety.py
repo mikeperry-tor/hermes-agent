@@ -14,7 +14,7 @@ import re
 import socket
 from contextlib import suppress
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Optional
 
 from hermes_cli.home_data_layout import (
@@ -85,7 +85,7 @@ def _resolve_each(paths) -> list[Path]:
     return out
 
 
-def deny_key(path: str | Path) -> str:
+def deny_key(path: str | PurePath) -> str:
     """``path`` as text for credential-DENY comparisons: casefolded on macOS and Windows, whose
     default filesystems open ``~/.ssh`` for ``~/.SSH`` while realpath/resolve keep the typed case;
     exact on Linux, where the two are different files. Never for allowlist containment (safe roots,
@@ -94,7 +94,7 @@ def deny_key(path: str | Path) -> str:
     return text.casefold() if os_family() in ("darwin", "win32") else text
 
 
-def deny_path_under(resolved: str | Path, base: str | Path) -> bool:
+def deny_path_under(resolved: str | PurePath, base: str | PurePath) -> bool:
     """``_is_under`` for deny lists: ``resolved`` equals ``base`` or lies below it, compared by ``deny_key``."""
     target, root = deny_key(resolved), deny_key(base)
     return target == root or target.startswith(root.rstrip(os.sep) + os.sep)
@@ -315,8 +315,7 @@ def _home_write_denied_files(home: str) -> list[str]:
     # it is routine. It can carry ProxyCommand / Match exec, so it goes through the
     # approval gate instead (_approval_paths_by_key).
     base = os.path.realpath(home)
-    return [resolve_below(base, name) for name in (
-        ".ssh/authorized_keys", ".ssh/id_rsa", ".ssh/id_ed25519", *HOME_CREDENTIAL_FILES)]
+    return [resolve_below(base, name) for name in (*SSH_KEY_FILES, *HOME_CREDENTIAL_FILES)]
 
 
 def _hermes_write_denied_files(stores: list[Path]) -> list[str]:
@@ -337,12 +336,14 @@ def _hermes_write_denied_files(stores: list[Path]) -> list[str]:
         *SECRET_CACHE_STORES, PROXY_TOKEN_FILE,
     )
     return [*(resolve_below(str(base), f) for base in stores for f in hermes_files),
-            *map(os.path.realpath, ("/etc/sudoers", "/etc/passwd", "/etc/shadow"))]
+            *map(os.path.realpath, WRITE_PROTECTED_SYSTEM_FILES)]
 
 
 # Home-root single-file credential stores. Also hidden by the dashboard Files API (hermes_cli.web_routers.files);
 # agent/redact.py treats a read of one as secret-bearing output. ``_netrc`` is the name curl and git use on Windows.
 HOME_CREDENTIAL_FILES = (".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials")
+SSH_KEY_FILES = (".ssh/authorized_keys", ".ssh/id_rsa", ".ssh/id_ed25519")
+WRITE_PROTECTED_SYSTEM_FILES = ("/etc/sudoers", "/etc/passwd", "/etc/shadow")
 
 # Home-relative credential directories (POSIX paths). Also dropped from profile exports (hermes_cli.profiles)
 # and hidden by the dashboard Files API.
@@ -602,12 +603,12 @@ _BLOCKED_PROC_SUFFIXES = (
     "/mem", "/auxv", "/pagemap")
 
 
-def is_blocked_device_path(path: str) -> bool:
+def is_blocked_device_path(path: str, *, ssh_path: bool = False) -> bool:
     """True for a concrete device/fd/proc path that can hang reads or leak process state.
 
     Path-only (no I/O, no ``~`` expansion): callers pass an expanded path. POSIX spellings only, so
     after ``normpath`` a Windows path never matches."""
-    normalized = os.path.normpath(path)
+    normalized = (posixpath if ssh_path else os.path).normpath(path)
     if normalized in _BLOCKED_DEVICE_PATHS:
         return True
     return normalized.startswith("/proc/") and normalized.endswith(_BLOCKED_PROC_SUFFIXES)
@@ -625,7 +626,19 @@ def is_project_env_basename(name: str) -> bool:
     return name.casefold() in _BLOCKED_PROJECT_ENV_BASENAMES
 
 
-def get_read_block_error(path: str) -> Optional[str]:
+def ssh_read_protected_entries() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Paths relative to a Hermes home that the SSH executor resolves for its read guard."""
+    files = tuple(name.replace("\\", "/") for name in _CREDENTIAL_FILE_NAMES)
+    return files, ("skills/.hub", *(entry[0] for entry in _READ_DENIED_DIRS))
+
+
+def ssh_read_path_rules() -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Path-only rules used while walking search candidates on an SSH executor."""
+    return (tuple(sorted(_BLOCKED_PROJECT_ENV_BASENAMES)),
+            tuple(sorted(_BLOCKED_DEVICE_PATHS)), _BLOCKED_PROC_SUFFIXES)
+
+
+def get_read_block_error(path: str, *, ssh_path: bool = False) -> Optional[str]:
     """Return an error message when a read targets a denied Hermes path.
 
     Blocked: device/fd/proc files that hang reads or leak process state (``/dev/zero``,
@@ -637,12 +650,12 @@ def get_read_block_error(path: str) -> Optional[str]:
     Callers that resolve relative paths against a non-process cwd (e.g.
     ``TERMINAL_CWD``) MUST pass an absolute path: ``resolve()`` here anchors at
     the process cwd, so a relative ``"auth.json"`` would miss the denylist.
-
     The denylist is resolved for this call. To check a list of paths, resolve it once with
-    ``agent.read_deny_index``.
+    ``agent.read_deny_index``. SSH callers check the absolute input and backend-resolved target
+    separately; the executor resolves its own Hermes credential stores.
     """
     from agent.read_deny_index import read_block_error
-    return read_block_error(path)
+    return read_block_error(path, ssh_path=ssh_path)
 
 
 def raise_if_read_blocked(path: str) -> None:
