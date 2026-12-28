@@ -1744,6 +1744,7 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
 _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     # [] is an explicit zero-tool allowlist and must survive the update path as [] too (#82010).
     "enabled_toolsets": _normalize_enabled_toolsets,
+    "workdir": _normalize_workdir,
     "monitor_script": _normalize_job_optional_text,
     "monitor_url": _normalize_job_optional_text,
     "interpreter": _normalize_job_optional_text,
@@ -2014,11 +2015,12 @@ def _apply_pin_update(job: dict[str, Any], updates: dict[str, Any]) -> None:
         updates["provider"], updates["model"] = None, None
 
 
-def _normalize_job_updates(job: dict[str, Any], updates: dict[str, Any]) -> None:
+def _normalize_job_updates(job: dict[str, Any], updates: dict[str, Any], *,
+                           _workdir_normalized: bool = False) -> None:
     """Normalize updates in place like create_job; invalid values raise BEFORE the merge. ``repeat``
     accepts the stored dict or a bare value (coerced, completed counter preserved)."""
     for key, norm in _UPDATE_FIELD_NORMALIZERS.items():
-        if key in updates:
+        if key in updates and not (_workdir_normalized and key == "workdir"):
             updates[key] = norm(updates[key])
     if "repeat" in updates:
         _rp = updates["repeat"]
@@ -2098,7 +2100,8 @@ def _fill_missing_next_run(updated: dict[str, Any]) -> None:
 
 
 def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
-                     shown_next_run: Optional[str] = None) -> dict[str, Any]:
+                     shown_next_run: Optional[str] = None,
+                     _workdir_normalized: bool = False) -> dict[str, Any]:
     """*job* with *updates* applied and every update rule checked (ValueError when one fails), without
     saving: what ``update_job`` stores, so a caller can show or check an edit before it lands.
     ``shown_next_run`` is the next run the user approved: it replaces a recomputed one, unless paused."""
@@ -2108,7 +2111,7 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     if bad_fields:
         raise ValueError(f"Cron job field(s) cannot be updated: {', '.join(sorted(bad_fields))}")
     _rederive_repeat_for_schedule_change(job, updates)
-    _normalize_job_updates(job, updates)
+    _normalize_job_updates(job, updates, _workdir_normalized=_workdir_normalized)
     _apply_pin_update(job, updates)
     updated = _apply_skill_fields({**job, **updates})
     drop_default_mark_on_tool_edit(job, updated)
@@ -2152,20 +2155,23 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
 
 
 def update_job(job_id: str, updates: dict[str, Any], *,
-               shown_next_run: Optional[str] = None) -> Optional[dict[str, Any]]:
+               shown_next_run: Optional[str] = None,
+               _workdir_normalized: bool = False,
+               _prechecked_lifecycle: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
     """Update a job by ID, refreshing derived schedule fields when needed (``merge_job_update``)."""
     bad_fields = _IMMUTABLE_JOB_FIELDS.intersection(updates or {})
     if bad_fields:
         raise ValueError(f"Cron job field(s) cannot be updated: {', '.join(sorted(bad_fields))}")
-    if "workdir" in updates:
+    if "workdir" in updates and not _workdir_normalized:
         if get_job(job_id) is None:
             return None
         updates = {**updates, "workdir": _normalize_workdir(updates["workdir"])}
+        _workdir_normalized = True
 
     from hermes_cli.main_resume_args import uses_managed_executor
     lifecycle_fields = ("prompt", "script", "monitor_script", "workdir")
-    inspected = None
-    if any(key in updates for key in lifecycle_fields) and uses_managed_executor():
+    inspected = _prechecked_lifecycle
+    if inspected is None and any(key in updates for key in lifecycle_fields) and uses_managed_executor():
         from cron.lifecycle_guard import check_job_gateway_lifecycle
         current = get_job(job_id)
         if current is None:
@@ -2179,7 +2185,8 @@ def update_job(job_id: str, updates: dict[str, Any], *,
         check_job_gateway_lifecycle(**inspected)
 
     def apply(jobs, i, job):
-        updated = merge_job_update(job, updates, shown_next_run=shown_next_run)
+        updated = merge_job_update(job, updates, shown_next_run=shown_next_run,
+                                   _workdir_normalized=_workdir_normalized)
         # SSH inspection runs outside the lock. Only commit the combination
         # we checked, while allowing unrelated changes such as a renamed job.
         if inspected is not None:
