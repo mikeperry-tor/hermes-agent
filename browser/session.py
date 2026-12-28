@@ -138,7 +138,8 @@ def run_fenced_dispatch(fn: Callable[[Callable[[], None]], dict[str, Any]]) -> d
         result = fn(check_lease)
     except _bd_lease.HumanHasControl as e:
         return {"success": False, "error": str(e), "code": "human_has_control"}
-    if _bd_lease.get().epoch != admitted.epoch:
+    current = _bd_lease.get()
+    if current.holder != _bd_lease.AGENT or current.epoch != admitted.epoch:
         return {"success": False, "code": "human_has_control",
                 "error": "A human took over the bot's screen while this browser command ran; its result was "
                          "discarded, but the action may have taken effect. Tell the user what you need. Once they hand "

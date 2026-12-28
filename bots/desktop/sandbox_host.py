@@ -338,7 +338,7 @@ launcher_live() {
 def _published(env: Any, rdir: str, *, strict: bool = False) -> dict[str, str]:
     cmd = (f'dir={shlex.quote(rdir)};' + _LAUNCHER_LIVE +
            'p=$(cat "$dir/launcher.pid" 2>/dev/null) && launcher_live && test -S "$dir/rfb.sock" '
-           '|| exit 3; cat "$dir/env"')
+           '&& test -f "$dir/env" || exit 3; cat "$dir/env"')
     proc = streams.run_in(env, ["bash", "-c", cmd], user=_user_for(env), timeout=15)
     if proc.returncode:
         if strict and proc.returncode != 3:
@@ -393,7 +393,7 @@ def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
     """Bring the screen up inside ``env`` (idempotent); returns the published env. Raises RuntimeError naming
     the blocker."""
     rdir = _remote_dir(env, profile)
-    live = _published(env, rdir)
+    live = _published(env, rdir, strict=True)
     if live.get("DISPLAY"):
         # Adopting a screen the sandbox kept while this host's state was lost (fresh HERMES_HOME, a stop()
         # whose kill missed): without the marker, status/thumbnail/stop would not know it is ours.

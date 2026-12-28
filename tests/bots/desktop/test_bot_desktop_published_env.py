@@ -253,3 +253,21 @@ def test_cached_driver_identity_follows_a_gateway_hosted_screen(gateway_screen, 
     from tools.computer_use import cua_backend
     monkeypatch.setenv("DISPLAY", ":0")
     assert cua_backend.desktop_identity() == ":23"
+
+
+@pytest.mark.parametrize("status", [3, 255])
+def test_start_only_stops_a_confirmed_dead_launcher(backend, monkeypatch, status):
+    stopped = []
+    seen = []
+
+    def _run(_env, argv, **_kw):
+        seen.append(argv[-1])
+        return subprocess.CompletedProcess(argv, status, b"", b"")
+
+    monkeypatch.setattr(streams, "run_in", _run)
+    monkeypatch.setattr(sandbox_host, "stop", lambda env, profile: stopped.append(profile))
+    monkeypatch.setattr(sandbox_host, "missing_binaries", lambda env: ["Xvnc"])
+    with pytest.raises(RuntimeError, match="inspect" if status == 255 else "Xvnc"):
+        sandbox_host.start(_FakeSandbox(), "default", geometry="1280x800")
+    assert stopped == ([] if status == 255 else ["default"])
+    assert 'test -f "$dir/env" || exit 3' in seen[0]
