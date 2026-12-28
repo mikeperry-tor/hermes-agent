@@ -147,6 +147,20 @@ def prefer_profile_value(name: str, values: Mapping[str, str],
     return value if value.strip() else fallback(name)
 
 
+def profile_source_layers(home: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Split the profile's recorded sources by their precedence over dotenv values."""
+    try:
+        from hermes_cli.env_loader import get_secret_source_record
+        sources, overrides = get_secret_source_record(home)
+    except Exception:  # health: allow BLE001 -- moved as is from build_profile_secret_scope: a scope builds without sources
+        sources, overrides = {}, frozenset()
+    sources = {k: v for k, v in sources.items() if not profile_env.is_global_env(k)}
+    if profiles_run_elsewhere.home_runs_elsewhere(home):  # that backend's, as its .env is
+        sources = {}
+    return ({k: v for k, v in sources.items() if k not in overrides},
+            {k: v for k, v in sources.items() if k in overrides})
+
+
 def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Mapping[str, str]],
             process_globals: Collection[Layer] = (Layer.PROFILE_DOTENV,)) -> dict[Layer, dict[str, str]]:
     """Each layer's values as read, dotenv templates still raw: the walk decides which value wins first. A dotenv
@@ -165,23 +179,16 @@ def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Ma
 
     dotenv = dotenv_layer(Layer.PROFILE_DOTENV, profile_env.load_env_file(home / ".env"))
     managed = dotenv_layer(Layer.MANAGED_DOTENV, load_managed_env())
-    try:
-        from hermes_cli.env_loader import get_secret_source_record
-        sources, overrides = get_secret_source_record(home)
-    except Exception:  # health: allow BLE001 -- moved as is from build_profile_secret_scope: a scope builds without sources
-        sources, overrides = {}, frozenset()
-    sources = {k: v for k, v in sources.items() if not profile_env.is_global_env(k)}
-    if profiles_run_elsewhere.home_runs_elsewhere(home):  # that backend's, as its .env is
-        sources = {}
+    fill, authoritative = profile_source_layers(home)
     bridged = bridged_allow_all_users()
     # A secondary never inherits the process's own profile's grant (#80099 class).
     owned_grant = bridged is not None and _owns(home, process_home)
     return {
         Layer.LAUNCH_ENV: dict(launch_env or {}),
         Layer.ALLOW_ALL_BRIDGE: {"GATEWAY_ALLOW_ALL_USERS": bridged} if owned_grant else {},
-        Layer.SOURCE_FILL: {k: v for k, v in sources.items() if k not in overrides},
+        Layer.SOURCE_FILL: fill,
         Layer.PROFILE_DOTENV: dotenv,
-        Layer.SECRET_SOURCES: {k: v for k, v in sources.items() if k in overrides},
+        Layer.SECRET_SOURCES: authoritative,
         Layer.MANAGED_DOTENV: managed,
     }
 
@@ -209,14 +216,15 @@ def _expand_winning_templates(home: Path, values: dict[str, str], provenance: Ma
     templated = [k for k, v in values.items() if provenance[k] in _DOTENV_LAYERS and "${" in v]
     if not templated:
         return
-    from hermes_cli.env_loader import resolve_home_dotenv_layers
+    from hermes_cli.env_loader import resolve_home_dotenv_layers, routed_dotenv_lookup_env
     owned = _owns(home, process_home)
+    lookup = template_env if owned else routed_dotenv_lookup_env(home)
     # A process-global key is read from os.environ, where the dotenv load expanded it against the live env: with
     # a template env it keeps that expansion, and a later line naming it sees it.
     live_names = profile_env.is_global_env if owned and template_env is not None else None
     # The launch environment already reflects its sources. A satellite has only its private source record.
     own, managed = resolve_home_dotenv_layers(
-        home, process_home=owned, lookup_env=template_env if owned else None, live_names=live_names,
+        home, process_home=owned, lookup_env=lookup, live_names=live_names,
         source_fill=None if owned else layers[Layer.SOURCE_FILL],
         source_overrides=None if owned else layers[Layer.SECRET_SOURCES],
     )
