@@ -3022,6 +3022,8 @@ voice:
   auto_tts: false               # Enable automatic spoken replies in gateway chats
   auto_tts_mode: "all"          # "all" (legacy default) | "voice_only"
   concise_responses: true       # Brief, speakable replies on turns whose reply is heard
+  spoken_acks: false            # Speak short acknowledgements while waiting on tools/model
+  cap_spoken_replies: false     # Cap long spoken replies and append "The full answer is in the chat."
   instructions: ""              # Your own words for every voice conversation (spoken turns + GPT-Live)
   beep_enabled: true            # Play record start/stop beeps in CLI voice mode
   beep_volume: 0.3              # Beep amplitude (0.0-1.0); raise it on quiet systems / headphones
