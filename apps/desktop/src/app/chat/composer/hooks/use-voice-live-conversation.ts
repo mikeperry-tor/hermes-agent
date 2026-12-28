@@ -188,6 +188,12 @@ const isBareStop = (prompt: string) => !prompt || isVoiceStopCommand(prompt)
  * remote track is producing audio; `thinking` = a delegation is in flight in
  * Hermes. There is no `transcribing` phase: the voice model owns speech.
  */
+function maybeCapSpokenReply(text: string, options: { streaming: boolean }) {
+  return $capSpokenRepliesEnabled.get()
+    ? capSpokenReply(text, options)
+    : { ask: '', cut: false, options: [], remainingItems: 0, text }
+}
+
 export function useVoiceLiveConversation({
   busy,
   busyInputMode = null,
@@ -1453,10 +1459,7 @@ export function useVoiceLiveConversation({
 
       // A long answer: its start is spoken, the rest stays in the chat (closed by wrapUp below).
       // A stopped reply (Desktop Stop) has nothing more to say: it settles as any other does.
-      const spokenReplyText = stopped ? '' : response.text
-      const capped = $capSpokenRepliesEnabled.get()
-        ? capSpokenReply(spokenReplyText, { streaming: !final })
-        : { ask: '', cut: false, options: [], remainingItems: 0, text: spokenReplyText }
+      const capped = maybeCapSpokenReply(stopped ? '' : response.text, { streaming: !final })
       const unsaid = ledger.unsaid(
         replyHandOff(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut }, final)
       )
