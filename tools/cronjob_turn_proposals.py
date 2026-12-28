@@ -152,21 +152,23 @@ def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
     from tools import cronjob_consent as consent  # health: allow PLC0415 -- consent imports this module
     jobs = [p.job for p in proposals]
     request = jobs[0].get(REQUEST)  # one turn's proposals share its message
-    for job in jobs:  # the code each row shows, by content, for the save to check against
-        job[SCRIPTS_SEEN] = consent.scripts_seen(job)
-    if len(jobs) == 1:
-        description = f"Schedule {consent._summary(jobs[0])}\n{consent._why(request)}"
-    else:
-        description = "\n".join([f"Schedule these {len(jobs)} jobs:",
-                                 *(f"{i}. {consent._summary(j)}" for i, j in enumerate(jobs, 1)),
-                                 consent._why(request)])
-    description += consent._answer_by(*(j.get("next_run_at") for j in jobs),
-                                      names=[j["name"] for j in jobs] if len(jobs) > 1 else None)
+    with consent._script_snapshot_scope(*jobs):
+        for job in jobs:  # the code each row shows, by content, for the save to check against
+            job[SCRIPTS_SEEN] = consent.scripts_seen(job)
+        if len(jobs) == 1:
+            description = f"Schedule {consent._summary(jobs[0])}\n{consent._why(request)}"
+        else:
+            description = "\n".join([f"Schedule these {len(jobs)} jobs:",
+                                     *(f"{i}. {consent._summary(j)}" for i, j in enumerate(jobs, 1)),
+                                     consent._why(request)])
+        description += consent._answer_by(*(j.get("next_run_at") for j in jobs),
+                                          names=[j["name"] for j in jobs] if len(jobs) > 1 else None)
+        card_jobs = [{"index": i, "name": j["name"], "summary": consent._summary(j)}
+                     for i, j in enumerate(jobs, 1)] if len(jobs) > 1 else None
     try:
         result = consent.ask_card(action="create", name=jobs[0]["name"], description=description,
                                   display_target=f"<cronjob_manage> (schedule \"{jobs[0]['name']}\")",
-                                  jobs=[{"index": i, "name": j["name"], "summary": consent._summary(j)}
-                                        for i, j in enumerate(jobs, 1)] if len(jobs) > 1 else None)
+                                  jobs=card_jobs)
     except consent.ScheduleDeclined as declined:
         return set(), str(json.loads(declined.args[0]).get("error") or "not approved")
     if result is None:  # no card could be shown by the turn's end

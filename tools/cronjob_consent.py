@@ -20,6 +20,7 @@ card (cron runs, ``-q``, kanban workers, unattended platforms) jobs save as they
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import hashlib
 import logging
@@ -115,6 +116,18 @@ def approval_ends(job: dict[str, Any]) -> str:
 
 _PREVIEW_BYTES = 16 * 1024
 _MANAGED_SCRIPT_HASH_MAX_BYTES = 1024 * 1024
+_SCRIPT_SNAPSHOTS: contextvars.ContextVar[Optional[dict[str, Optional[tuple[str, bytes, int]]]]] = (
+    contextvars.ContextVar("cronjob_script_snapshots", default=None)
+)
+_LIFECYCLE_FIELDS = ("prompt", "script", "monitor_script", "workdir")
+
+
+@dataclass(frozen=True)
+class _PreparedManagedSave:
+    pre_current: dict[str, Any]
+    updates: dict[str, Any]
+    inspected: Optional[dict[str, Any]]
+    workdir_normalized: bool
 
 
 def _script_path(script: str) -> Path:
@@ -136,6 +149,32 @@ def _read_managed_script(script: str, *, read_limit: int | None = None) -> tuple
         return None
 
 
+@contextlib.contextmanager
+def _script_snapshot_scope(*jobs: dict[str, Any]):
+    """Read each managed script once so card preview and saved digest come from one snapshot."""
+    if not _managed_executor_active():
+        yield
+        return
+    snapshots: dict[str, Optional[tuple[str, bytes, int]]] = {}
+    for job in jobs:
+        for key in ("script", "monitor_script"):
+            script = job.get(key)
+            if isinstance(script, str) and script and script not in snapshots:
+                snapshots[script] = _read_managed_script(script)
+    token = _SCRIPT_SNAPSHOTS.set(snapshots)
+    try:
+        yield
+    finally:
+        _SCRIPT_SNAPSHOTS.reset(token)
+
+
+def _snapshot_or_read_managed_script(script: str, *, read_limit: int | None = None) -> tuple[str, bytes, int] | None:
+    snapshots = _SCRIPT_SNAPSHOTS.get()
+    if snapshots is not None and script in snapshots:
+        return snapshots[script]
+    return _read_managed_script(script, read_limit=read_limit)
+
+
 def scripts_seen(job: dict[str, Any]) -> tuple:
     """Which code the job would run, by content: ``(key, path, sha256 or None)`` for its script and monitor
     script. Taken when a card is rendered and taken again at save; a file replaced while the card waited
@@ -146,7 +185,7 @@ def scripts_seen(job: dict[str, Any]) -> tuple:
         if not job.get(key):
             continue
         if managed_ssh:
-            loaded = _read_managed_script(job[key])
+            loaded = _snapshot_or_read_managed_script(job[key])
             if loaded is not None:
                 path_str, data, _ = loaded
                 digest: str | None = hashlib.sha256(data).hexdigest()
@@ -198,7 +237,7 @@ def _script_shown(job: dict[str, Any], key: str = "script") -> str:
     """The script a job runs, with its first lines when it can be read: a card never hides code."""
     script = job.get(key) or ""
     if _managed_executor_active():
-        loaded = _read_managed_script(script, read_limit=_PREVIEW_BYTES + 1)
+        loaded = _snapshot_or_read_managed_script(script, read_limit=_PREVIEW_BYTES + 1)
         if loaded is None:
             return f"script {script}"
         _, head, total_size = loaded
@@ -582,10 +621,14 @@ class NewJobConsent:
         return self._proposal_card(job, request)
 
     def _own_card(self, job: dict[str, Any], request: Optional[str], outward: list[str]) -> None:
-        seen = scripts_seen(job)
+        with _script_snapshot_scope(job):
+            seen = scripts_seen(job)
+            description = (
+                f"Schedule {_summary(job)}\n{_why(request)}\nAsks every time: {'; '.join(outward)}"
+                f"{_answer_by(job.get('next_run_at'))}"
+            )
         shown = ask_card(action="create", name=job["name"], once_only=True, pattern_key=_OUTWARD_KEY,
-                         description=f"Schedule {_summary(job)}\n{_why(request)}\nAsks every time: {'; '.join(outward)}"
-                                     f"{_answer_by(job.get('next_run_at'))}",
+                         description=description,
                          display_target=f"<cronjob_manage> (schedule \"{job['name']}\")")
         if shown is not None and _passed_while_waiting(job.get("next_run_at")):
             raise _stale()
@@ -599,9 +642,11 @@ class NewJobConsent:
             if gate.is_approved(gate.get_current_session_key(), CREATE_KEY):
                 self.notice = undo_line(job)
             return
-        seen = scripts_seen(job)
+        with _script_snapshot_scope(job):
+            seen = scripts_seen(job)
+            description = f"Schedule {_summary(job)}\n{_why(request)}{_answer_by(job.get('next_run_at'))}"
         result = ask_card(action="create", name=job["name"],
-                          description=f"Schedule {_summary(job)}\n{_why(request)}{_answer_by(job.get('next_run_at'))}",
+                          description=description,
                           display_target=f"<cronjob_manage> (schedule \"{job['name']}\")")
         if result is not None and _passed_while_waiting(job.get("next_run_at")):
             raise _stale()
@@ -691,8 +736,45 @@ def _ran_since(job: dict[str, Any], current: dict[str, Any]) -> bool:
         or (current.get("repeat") or {}).get("completed") != (job.get("repeat") or {}).get("completed")
 
 
+def prepare_managed_save_edit(
+    job: dict[str, Any], updates: dict[str, Any], *, asked: bool, resume: bool = False,
+    shown_inputs: Optional[tuple] = None,
+) -> tuple[Optional[_PreparedManagedSave], Optional[str]]:
+    """Run managed SSH validation outside ``cron_jobs._jobs_lock()`` before committing."""
+    if not _managed_executor_active():
+        return None, None
+    pre_current = cron_jobs.get_job(job["id"])
+    if pre_current is None:
+        return None, "That job was removed before this change was saved; nothing was saved."
+    if asked and _edit_fingerprint(pre_current) != _edit_fingerprint(job):
+        return None, ("That job was changed while this card waited (paused, resumed or edited elsewhere); "
+                      "nothing was saved. Look at the job again before offering the change.")
+    prepared_updates = dict(updates)
+    workdir_normalized = False
+    if shown_inputs is not None:
+        if changed := changed_since_card({**pre_current, **prepared_updates}, *shown_inputs):
+            return None, changed
+        if "workdir" in prepared_updates:
+            prepared_updates["workdir"] = shown_inputs[1]
+            workdir_normalized = True
+    elif "workdir" in prepared_updates:
+        prepared_updates["workdir"] = cron_jobs._normalize_workdir(prepared_updates["workdir"])
+        workdir_normalized = True
+    inspected = None
+    if not resume and any(key in prepared_updates for key in _LIFECYCLE_FIELDS):
+        from cron.lifecycle_guard import check_job_gateway_lifecycle  # health: allow PLC0415 -- lazy to avoid tools -> cron import cycle
+        for key in ("script", "monitor_script"):
+            if key in prepared_updates:
+                prepared_updates[key] = cron_jobs._normalize_job_optional_text(prepared_updates[key])
+        inspected = {key: prepared_updates.get(key, pre_current.get(key)) for key in _LIFECYCLE_FIELDS}
+        inspected["prompt"] = cron_jobs._coerce_job_text(inspected["prompt"])
+        check_job_gateway_lifecycle(**inspected)
+    return _PreparedManagedSave(pre_current, prepared_updates, inspected, workdir_normalized), None
+
+
 def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, resume: bool = False,
-              shown_next_run: Optional[str] = None, shown_inputs: Optional[tuple] = None):
+              shown_next_run: Optional[str] = None, shown_inputs: Optional[tuple] = None,
+              prepared: Optional[_PreparedManagedSave] = None):
     """Save an edit unless the job is gone or (``asked``) changed since it was read: ``(saved job, None)``
     or ``(None, why nothing was saved)``. ``resume`` resumes the job instead of applying
     *updates*. Caller holds the jobs lock.
@@ -706,14 +788,23 @@ def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, resu
     if asked and _edit_fingerprint(current) != _edit_fingerprint(job):
         return None, ("That job was changed while this card waited (paused, resumed or edited elsewhere); "
                       "nothing was saved. Look at the job again before offering the change.")
+    if prepared is not None:
+        if any(current.get(key) != prepared.pre_current.get(key) for key in _LIFECYCLE_FIELDS):
+            return None, "Cron job changed during script inspection. Reload the job and retry."
     # The code the card showed, by content, and the folder, against what the saved job would use now: never two
     # re-renders of the same (possibly replaced) file. Before a merge, which raises on a missing folder.
-    if shown_inputs is not None and (changed := changed_since_card({**current, **updates}, *shown_inputs)):
+    elif shown_inputs is not None and (changed := changed_since_card({**current, **updates}, *shown_inputs)):
         return None, changed
     if shown_next_run and (_passed_while_waiting(shown_next_run) or _ran_since(job, current)):
         shown_next_run = None
     if resume:
         return cron_jobs.resume_job(job["id"], next_run_at=shown_next_run), None
+    if prepared is not None:
+        return cron_jobs.update_job(
+            job["id"], prepared.updates, shown_next_run=shown_next_run,
+            _workdir_normalized=prepared.workdir_normalized,
+            _prechecked_lifecycle=prepared.inspected,
+        ), None
     # One write: a recomputed time must never reach disk, not even until a second write corrects it.
     return cron_jobs.update_job(job["id"], updates, shown_next_run=shown_next_run), None
 
@@ -758,16 +849,17 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
     of ``changed_since_card``; None with no card), for ``save_edit`` to keep and re-check. ``resume`` words
     a run that is already overdue. Raises ``ScheduleDeclined`` when the user does not approve, or when a one-shot's new time passed while the
     card waited (a decline, never an error after consent)."""
-    changes = [f"{label}: {show(job) or '(none)'} -> {show(after) or '(none)'}"
-               for key, label, show in EDIT_CARD_FIELDS if _edit_changed(key, show, job, after)]
-    done = (job.get("repeat") or {}).get("completed") or 0
-    if "repeat" in updates and done:  # "runs: 5 -> 2" with 3 done leaves none: say so
-        changes.append(f"{done} runs already done")
-    if not changes:
-        return None, None  # only fields the card does not list (name, response wrapper): nothing to consent to
-    # Read with the card: the code it shows is the code that may be saved. A folder already gone or moved before
-    # the card does not block an unrelated edit; one that changes while the card waits does.
-    seen = (scripts_seen(after), after.get("workdir") or None if "workdir" in updates else folder_seen(after))
+    with _script_snapshot_scope(job, after):
+        changes = [f"{label}: {show(job) or '(none)'} -> {show(after) or '(none)'}"
+                   for key, label, show in EDIT_CARD_FIELDS if _edit_changed(key, show, job, after)]
+        done = (job.get("repeat") or {}).get("completed") or 0
+        if "repeat" in updates and done:  # "runs: 5 -> 2" with 3 done leaves none: say so
+            changes.append(f"{done} runs already done")
+        if not changes:
+            return None, None  # only fields the card does not list (name, response wrapper): nothing to consent to
+        # Read with the card: the code it shows is the code that may be saved. A folder already gone or moved before
+        # the card does not block an unrelated edit; one that changes while the card waits does.
+        seen = (scripts_seen(after), after.get("workdir") or None if "workdir" in updates else folder_seen(after))
     previewed = after.get("next_run_at") if cron_jobs.effective_job_state(after) != "paused" else None
     if previewed:
         changes.append(resume.next_run if resume and resume.next_run else f"next run {_local(previewed)}")
