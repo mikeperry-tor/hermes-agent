@@ -94,3 +94,40 @@ def test_read_file_refreshes_ssh_attachments_before_inspecting(monkeypatch):
     assert early is None and ops is file_ops and state is inspected
     assert str(resolved) == "/home/runner/.hermes/attachments/pdf_1.pdf"
     assert synced == ["~/.hermes/attachments/pdf_1.pdf"]
+
+
+@pytest.mark.asyncio
+async def test_managed_ssh_preserves_native_input_path_across_shortening_and_vision(home, monkeypatch):
+    from agent.image_replay import shorten_attachment_text
+    from gateway.session_ingress_media import capture_native_media, restore_native_media, short_media_path
+    from tools.image_source import ResolveContext, resolve_image_source
+
+    source = home / "upload.png"
+    image = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    )
+    source.write_bytes(image)
+    retained = Path(restore_native_media(capture_native_media([source]))[0])
+    # Capture must not publish a second hard-linked alias under cache/documents/files in managed SSH.
+    assert not (home / "cache" / "documents" / "files").exists()
+    # Even if a pre-existing short alias exists, request-time shortening keeps the verified native-inputs path.
+    assert short_media_path(retained, publish=True) is not None
+    alias = f"~/.hermes/cache/documents/native-inputs/{hashlib.sha256(image).hexdigest()}/upload.png"
+    prompt = f"[Image attached at: {alias} — use vision_analyze with image_url: {alias}]"
+    shortened = shorten_attachment_text(prompt, native_images=0)
+    assert shortened == prompt
+    assert "/cache/documents/files/" not in shortened
+    monkeypatch.setenv("TERMINAL_SSH_SYNC_FILES", "true")
+    assert (await resolve_image_source(alias, ResolveContext())).data == image
+
+
+def test_ssh_sync_attachment_paths_forces_sync_for_composer_pastes():
+    from unittest.mock import MagicMock
+    from terminal_backends.ssh import SSHEnvironment
+
+    env = SSHEnvironment.__new__(SSHEnvironment)
+    env._sync_manager = MagicMock()
+    env.sync_attachment_paths("cat /workspace/app.py")
+    env._sync_manager.sync.assert_not_called()
+    env.sync_attachment_paths("cat ~/.hermes/composer-pastes/paste-1.txt")
+    env._sync_manager.sync.assert_called_once_with(force=True)

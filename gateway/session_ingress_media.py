@@ -520,7 +520,9 @@ def capture_native_media(paths):
                     os.utime(target)  # a fresh capture restarts the retention age (sweep_settled_media)
                 else:
                     os.replace(temporary, target)
-                short_media_path(target, publish=True)
+                from hermes_cli.main_resume_args import uses_managed_executor  # health: allow PLC0415 -- lazy to avoid gateway -> hermes_cli import cycle
+                if not uses_managed_executor():
+                    short_media_path(target, publish=True)
             fsync_directory(target.parent)
         # The store and its parents hold every file's directory: one sync covers the batch.
         for root in dict.fromkeys(Path(reference['path']).parent.parent for reference in references):
