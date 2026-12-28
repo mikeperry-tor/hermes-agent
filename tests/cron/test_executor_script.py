@@ -278,3 +278,44 @@ def test_managed_launch_rejects_symlink_to_ambiguous_name(executor):
     (executor / "alias.py").symlink_to(other)
     ok, message = executor_script.run_executor_script("alias.py", None, None, 5)
     assert not ok and "trailing whitespace" in message
+
+
+def test_managed_cron_consent_reads_executor_scripts_not_host_files(tmp_path, monkeypatch):
+    import hashlib
+    from unittest.mock import MagicMock
+    from tools import cronjob_consent
+
+    host_secret = tmp_path / "host-secret.txt"
+    host_secret.write_text("SECRET_HOST_CONTENT\n")
+
+    backend = MagicMock()
+    backend.inspect_projects.return_value = {"/workspace/cron/default/scripts": {"cwd": "/workspace/cron/default/scripts"}}
+    backend.inspect_file.side_effect = lambda p: (p, {})
+    backend.read_bytes.return_value = (b"echo executor_ok\n", 17, "")
+    monkeypatch.setattr("hermes_cli.main_resume_args.uses_managed_executor", lambda: True)
+    monkeypatch.setattr(executor_script, "_script_endpoint", lambda: (backend, {}, tmp_path, ("/workspace",)))
+    monkeypatch.setattr(executor_script, "scripts_root", lambda *_: "/workspace/cron/default/scripts")
+
+    host_job = {"script": str(host_secret)}
+    assert "SECRET_HOST_CONTENT" not in cronjob_consent._script_shown(host_job)
+    assert cronjob_consent.scripts_seen(host_job) == (("script", str(host_secret), None),)
+
+    exec_job = {"script": "report.sh"}
+    shown = cronjob_consent._script_shown(exec_job)
+    assert "echo executor_ok" in shown
+    expected_digest = hashlib.sha256(b"echo executor_ok\n").hexdigest()
+    assert cronjob_consent.scripts_seen(exec_job) == (
+        ("script", "/workspace/cron/default/scripts/report.sh", expected_digest),
+    )
+
+
+def test_managed_peer_files_refuses_host_workspace(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from hermes_cli.web_routers import peer_files
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("hermes_cli.main_resume_args.uses_managed_executor", lambda: True)
+    with pytest.raises(HTTPException) as exc:
+        peer_files._workspace_path(["notes.txt"])
+    assert exc.value.status_code == 403
+    assert not (tmp_path / "workspace").exists()

@@ -114,6 +114,7 @@ def approval_ends(job: dict[str, Any]) -> str:
 
 
 _PREVIEW_BYTES = 16 * 1024
+_MANAGED_SCRIPT_HASH_MAX_BYTES = 1024 * 1024
 
 
 def _script_path(script: str) -> Path:
@@ -125,9 +126,24 @@ def scripts_seen(job: dict[str, Any]) -> tuple:
     """Which code the job would run, by content: ``(key, path, sha256 or None)`` for its script and monitor
     script. Taken when a card is rendered and taken again at save; a file replaced while the card waited
     (``print(1)`` shown, ``print(2)`` saved) is a different job from the one approved."""
+    from hermes_cli.main_resume_args import uses_managed_executor
+
+    managed_ssh = uses_managed_executor()
     seen = []
     for key in ("script", "monitor_script"):
         if not job.get(key):
+            continue
+        if managed_ssh:
+            from cron.executor_script import read_managed_script_bytes
+            from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
+
+            try:
+                target, data, _ = read_managed_script_bytes(job[key], max_bytes=_MANAGED_SCRIPT_HASH_MAX_BYTES)
+                digest = hashlib.sha256(data).hexdigest()
+                path_str = target
+            except (OSError, ValueError, SshWorkspaceFsError):
+                path_str, digest = job[key], None
+            seen.append((key, path_str, digest))
             continue
         try:  # streamed: a large file is hashed in chunks, never held whole
             path = _script_path(job[key])
@@ -171,7 +187,23 @@ def _require_as_shown(job: dict[str, Any], scripts: tuple) -> None:
 
 def _script_shown(job: dict[str, Any], key: str = "script") -> str:
     """The script a job runs, with its first lines when it can be read: a card never hides code."""
+    from hermes_cli.main_resume_args import uses_managed_executor
+
     script = job.get(key) or ""
+    if uses_managed_executor():
+        from cron.executor_script import read_managed_script_bytes
+        from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
+
+        try:
+            _, head, total_size = read_managed_script_bytes(
+                script, max_bytes=_MANAGED_SCRIPT_HASH_MAX_BYTES, read_limit=_PREVIEW_BYTES + 1,
+            )
+        except (OSError, ValueError, SshWorkspaceFsError):
+            return f"script {script}"
+        lines = head[:_PREVIEW_BYTES].decode("utf-8-sig", errors="replace").splitlines()
+        more = len(lines) > 40 or total_size > _PREVIEW_BYTES or len(head) > _PREVIEW_BYTES
+        body = "\n".join(lines[:40]) + ("\n... (the file continues; read it before allowing)" if more else "")
+        return f"script {script}:\n{body}"
     try:  # a bounded read: a huge monitor file costs a preview, never its whole size in memory
         with _script_path(script).open("rb") as handle:
             head = handle.read(_PREVIEW_BYTES + 1)

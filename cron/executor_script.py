@@ -162,6 +162,26 @@ def _script_path(script, root, backend):
     return path
 
 
+def read_managed_script_bytes(
+    script: str, *, max_bytes: int, read_limit: int | None = None,
+) -> tuple[str, bytes, int]:
+    """Resolve *script* inside the profile's SSH executor scripts directory and read bounded bytes."""
+    from hermes_cli.ssh_project_probe import _under_roots
+
+    backend, managed, home, roots = _script_endpoint()
+    root = scripts_root(managed, home)
+    path = _script_path(script, root, backend)
+    if backend.inspect_projects([root], roots)[root].get("cwd") != root:
+        raise SshWorkspaceFsError("ENOENT", f"The executor scripts directory {root} is unavailable.")
+    if not _under_roots(path, (root,)):
+        raise SshWorkspaceFsError("EACCES", "Script is outside the executor's permitted directories.")
+    target, _ = backend.inspect_file(path)
+    if not _under_roots(target, (root,)):
+        raise SshWorkspaceFsError("EACCES", "Script resolves outside the executor's permitted directories.")
+    data, size, _ = backend.read_bytes(target, max_bytes=max_bytes, read_limit=read_limit)
+    return target, data, size
+
+
 def managed_script_source():
     """Return checked script lookup and a bounded read for lifecycle inspection."""
     from cron.lifecycle_guard import _MAX_REFERENCED_SCRIPT_BYTES
