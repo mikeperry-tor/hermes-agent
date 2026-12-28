@@ -8,7 +8,7 @@ import pytest
 from tests.gateway.test_managed_turn_contract import assignment
 
 
-def _execute(tmp_path, monkeypatch, events, *, start_error=None, close_error=None):
+def _execute(tmp_path, monkeypatch, events, *, detached=False, start_error=None, close_error=None):
     from agent import managed_worker as worker
 
     class RPC:
@@ -38,6 +38,7 @@ def _execute(tmp_path, monkeypatch, events, *, start_error=None, close_error=Non
         def __init__(self, *args):
             self.stopped, self.finish = threading.Event(), threading.Event()
             self.finish.set()
+            self.finish_persisted = SimpleNamespace(set=lambda: events.append('persisted'))
         def approval(self, data): pass
         def clarify(self, questions): pass
 
@@ -51,7 +52,10 @@ def _execute(tmp_path, monkeypatch, events, *, start_error=None, close_error=Non
     monkeypatch.setattr('terminal_backends.process_registry.process_registry.recover_from_checkpoint', lambda: None)
     monkeypatch.setattr('run_agent.AIAgent', Agent)
     monkeypatch.setattr('agent.title_generator.wait_for_title_upgrades', lambda: None)
-    worker.execute(frame, SimpleNamespace(send=lambda kind, **payload: events.append(kind)))
+    if detached:
+        frame['detach_v1'] = {}
+    worker.execute(frame, SimpleNamespace(send=lambda kind, **payload: events.append(kind),
+                                         lock=threading.Lock(), attachments=1, epoch=1, orphaned=False))
 
 
 def test_execute_closes_the_rpc_after_the_store_on_success(tmp_path, monkeypatch):
@@ -77,3 +81,18 @@ def test_a_failing_rpc_close_never_masks_the_turns_outcome(tmp_path, monkeypatch
         with pytest.raises(RuntimeError, match='construct_failed'):
             _execute(tmp_path, monkeypatch, events, start_error=start_error, close_error=OSError('close'))
         assert events[-1] == 'rpc.close'
+
+
+def test_detached_workspace_refusal_finishes_before_owner_release(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from persistence.core.errors import AuthorityRefusal
+
+    @contextmanager
+    def unavailable(*args, **kwargs):
+        raise AuthorityRefusal('workspace_unavailable')
+        yield
+
+    monkeypatch.setattr('gateway.session_policy.policy_scope', unavailable)
+    events = []
+    _execute(tmp_path, monkeypatch, events, detached=True, start_error=AssertionError('agent started'))
+    assert events == ['result', 'store.finish', 'persisted', 'finished', 'store.close', 'rpc.close']

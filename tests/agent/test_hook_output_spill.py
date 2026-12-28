@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 from agent import hook_output_spill as hos
 
 
@@ -72,6 +74,26 @@ class SpillIfOversizedTests(unittest.TestCase):
                     conversation_history=[])
         self.assertEqual(context(1_000_000), text)
         self.assertIn("plugin hook output truncated", context(32_000))
+
+
+@pytest.mark.parametrize("directory", [None, "private", "cache/spillover"])
+def test_ssh_preview_only_points_to_synced_outputs(tmp_path, monkeypatch, directory):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    config = {"enabled": True, "max_chars": 4, "preview_head": 3}
+    if directory:
+        config["directory"] = str(tmp_path / directory)
+    preview = hos.spill_if_oversized("abcdefghi", session_id="s1", config=config)
+    spill_dir = (tmp_path / directory / "s1") if directory else (tmp_path / "cache" / "spillover")
+    saved, = spill_dir.glob("*.txt")
+    assert saved.read_text() == "abcdefghi\n"
+    assert "abc" in preview and str(tmp_path) not in preview
+    if directory == "cache/spillover":
+        assert f"~/.hermes/cache/spillover/s1/{saved.name}" in preview
+    elif directory is None:
+        assert f"~/.hermes/cache/spillover/{saved.name}" in preview
+    else:
+        assert "unavailable in this sandbox" in preview
 
 
 if __name__ == "__main__":

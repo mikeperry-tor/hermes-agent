@@ -2,6 +2,7 @@
 (schema/context bloat avoided); `cronjob()` stays callable for direct Python callers."""
 
 import contextlib
+import copy
 import json
 import logging
 import sys
@@ -12,7 +13,8 @@ from typing import Any, Dict, List, Optional, Union
 
 
 import hermes_constants
-from terminal_backends.credential_files import to_agent_visible_cache_path
+from hermes_constants import display_hermes_home
+from terminal_backends.credential_files import agent_visible_output_path
 
 logger = logging.getLogger(__name__)
 
@@ -494,7 +496,7 @@ def _latest_job_output_excerpt(job_id: str, max_chars: int = 2000, *, execution_
             if (latest_execution(job_id) or {}).get("id") != execution_id:
                 return None
         if len(text) > max_chars:
-            path = to_agent_visible_cache_path(str(files[-1]), host_spill=True)
+            path = agent_visible_output_path(str(files[-1]))
             text = text[:max_chars] + f"\n… (truncated; full output: {path or 'unavailable in this sandbox'})"
         return text
     except Exception:
@@ -1245,6 +1247,31 @@ def _script_description(home: str) -> str:
             "On update, '' clears.")
 
 
+def _cronjob_schema_overrides() -> dict:
+    """Rebuild the ``script`` path hint from the ACTIVE profile at every get_definitions(): the
+    static schema is built once per process, but the multiplexed gateway serves every profile from
+    that process, so a path baked in at import would name the launch profile's home (#95685)."""
+    params = copy.deepcopy(CRONJOB_SCHEMA["parameters"])
+    from hermes_cli.main_resume_args import uses_managed_executor  # health: allow PLC0415 -- lazy to avoid tools -> hermes_cli import cycle
+
+    description = _script_description(display_hermes_home())
+    if uses_managed_executor():
+        from cron.executor_script import scripts_root  # health: allow PLC0415 -- lazy to avoid tools -> cron import cycle
+        from cron.executor_workspace import executor_policy  # health: allow PLC0415 -- lazy to avoid tools -> cron import cycle
+        from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError  # health: allow PLC0415 -- lazy to avoid tools -> hermes_cli import cycle
+
+        try:
+            managed, _, _, home = executor_policy()
+            location = scripts_root(managed, home)
+        except (OSError, ValueError, SshWorkspaceFsError):
+            location = "the administrator's SSH executor scripts directory"
+        description = (
+            f"Optional pre-run script on the SSH executor. Relative paths resolve under {location}. "
+            "Use a file within that directory. Shell scripts use bash; other scripts use Python. "
+            "Stdout provides context, or becomes the response with no_agent=True. On update, '' clears."
+        )
+    params["properties"]["script"]["description"] = description
+    return {"parameters": params}
 CRONJOB_SCHEMA: dict[str, Any] = {
     "name": "cronjob_manage",
     "description": """Schedule reminders, follow-ups and checks: once, a few times, or recurring.
@@ -1415,5 +1442,6 @@ registry.register(
     handler=_cronjob_handler,
     check_fn=check_cronjob_requirements,
     emoji="⏰",
+    dynamic_schema_overrides=_cronjob_schema_overrides,
     compat_args=(*_HANDLER_FORWARDED_ARGS, "include_disabled", "monitor_script", "monitor_url"),
 )

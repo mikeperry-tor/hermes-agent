@@ -354,6 +354,17 @@ def _apply_claude_code_refusal_if_applicable(result: object, agent: object, refu
     result["failure_retryable"] = False
 
 
+def _attach_delivery_producers(common: dict[str, Any], result: dict[str, Any], agent: Any) -> None:
+    if "delivery_producers" not in result:
+        return
+    from agent.runtime_cwd import scoped_session_cwd
+    from tools.terminal_tool import get_session_cwd
+
+    task_id = getattr(agent, "_current_task_id", None)
+    cwd = (get_session_cwd(task_id) if task_id else None) or scoped_session_cwd()
+    common.update(delivery_producers=result["delivery_producers"], delivery_cwd=cwd)
+
+
 class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     """Per-turn collaborator carrying ``GatewayRunner._run_agent_inner``'s tool-progress callbacks."""
 
@@ -1521,7 +1532,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         a stale MEDIA: path from an earlier turn never rides a later reply; the history-path dedup is
         the secondary guard — and the sole one when mid-run compression shrank the list."""
         from gateway.run_media_append import _collect_auto_append_media_tags
-        if "MEDIA:" in final_response:
+        from gateway.platforms.base import _managed_media_delivery
+        if "MEDIA:" in final_response and not _managed_media_delivery():
             # The model restated its own MEDIA: tag, so no tag is appended (that would send the file
             # twice), but when it restated THIS turn's undelivered TTS file the [[audio_as_voice]]
             # still applies; an unrelated restated file stays a file card.
@@ -1552,7 +1564,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         media_tags, has_voice_directive = _collect_auto_append_media_tags(
             result.get("messages", []), history_offset=len(agent_history), history_media_paths=history_media_paths,
         )
-        if not media_tags:
+        if _managed_media_delivery():
+            from gateway.media_repair import tool_produced_media_paths
+
+            result["delivery_producers"] = tool_produced_media_paths(
+                media_tags, result.get("messages") or [], len(agent_history))
+        if not media_tags or "MEDIA:" in final_response:
             return final_response
         unique_tags = (["[[audio_as_voice]]"] if has_voice_directive else []) + list(dict.fromkeys(media_tags))
         return final_response + "\n" + "\n".join(unique_tags)
@@ -1857,6 +1874,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             return {"final_response": final_response, **common,
                     "agent_persisted": _agent_persisted_flag(result, agent)}
         final_response = self._append_auto_media_tags(final_response, result, agent_history, history_media_paths)
+        _attach_delivery_producers(common, result, agent)
         # Auto-titling runs at TURN START (agent/turn_context.py) from the user's message alone, so a
         # failed/interrupted turn is still titled.
         return {

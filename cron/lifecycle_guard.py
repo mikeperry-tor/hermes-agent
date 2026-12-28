@@ -1086,9 +1086,14 @@ def _expand_candidate_path(candidate: str) -> Optional[Path]:
         return None
 
 
-def _resolved_or_nothing(candidate: str, cwd: Optional[str]) -> Iterator[Path]:
+def _resolved_or_nothing(candidate: str, cwd: Optional[str], remote_home: Optional[str] = None) -> Iterator[Path]:
     """Yield *candidate* anchored on *cwd* (or the process cwd) when it is a real path."""
-    path = _expand_candidate_path(candidate)
+    if remote_home is None:
+        path = _expand_candidate_path(candidate)
+    elif not candidate or "\x00" in candidate or (candidate.startswith("~") and not candidate.startswith("~/")):
+        path = None
+    else:
+        path = Path(remote_home) / candidate[2:] if candidate.startswith("~/") else Path(candidate)
     if path is None:
         return
     if not path.is_absolute():
@@ -1142,7 +1147,9 @@ def _iter_option_values(segment: list[str], start: int, option: str) -> Iterator
             yield token[len(prefix):]
 
 
-def _references_at(segment: list[str], index: int, cwd: Optional[str]) -> Iterator[tuple[Path, bool]]:
+def _references_at(
+    segment: list[str], index: int, cwd: Optional[str], remote_home: Optional[str] = None,
+) -> Iterator[tuple[Path, bool]]:
     """Yield ``(script, by_shell)`` for the scripts the token at *index* executes, if any.
     *by_shell* is True when a shell (``bash X``, ``source X``) runs the file, which ignores its
     shebang."""
@@ -1153,7 +1160,7 @@ def _references_at(segment: list[str], index: int, cwd: Optional[str]) -> Iterat
 
     if executable_name in {".", "source"}:
         if len(segment) > index + 1:
-            yield from ((path, True) for path in _resolved_or_nothing(segment[index + 1], cwd))
+            yield from ((path, True) for path in _resolved_or_nothing(segment[index + 1], cwd, remote_home))
         return
 
     if executable_name in _SHELL_EXECUTABLES:
@@ -1174,16 +1181,18 @@ def _references_at(segment: list[str], index: int, cwd: Optional[str]) -> Iterat
                 continue
             break
         if arg_index < len(arguments) and arguments[arg_index] not in _SHELL_COMMAND_FLAGS:
-            yield from ((path, True) for path in _resolved_or_nothing(arguments[arg_index], cwd))
+            yield from ((path, True) for path in _resolved_or_nothing(arguments[arg_index], cwd, remote_home))
         return
 
     # A bare "/" is pathlib's division operator in Python sources, not an executable; resolving it
     # hits the filesystem root and fails the regular-file check, hard-blocking innocent .py scripts.
     if executable.strip("/") and ("/" in executable or executable.endswith((".sh", ".bash", ".zsh"))):
-        yield from ((path, False) for path in _resolved_or_nothing(executable, cwd))
+        yield from ((path, False) for path in _resolved_or_nothing(executable, cwd, remote_home))
 
 
-def _iter_referenced_shell_scripts(command: str, *, cwd: Optional[str] = None) -> Iterator[tuple[Path, bool]]:
+def _iter_referenced_shell_scripts(
+    command: str, *, cwd: Optional[str] = None, remote_home: Optional[str] = None,
+) -> Iterator[tuple[Path, bool]]:
     """Yield scripts executed directly or through a POSIX shell. Each segment is read at the
     original token AND at the peeled wrapper target — additive on purpose: peeling must never REMOVE
     a reference (a local ``./timeout`` is a script, not the coreutils wrapper)."""
@@ -1191,10 +1200,10 @@ def _iter_referenced_shell_scripts(command: str, *, cwd: Optional[str] = None) -
         index = _command_token_index(segment)
         if index is None:
             continue
-        yield from _references_at(segment, index, cwd)
+        yield from _references_at(segment, index, cwd, remote_home)
         peeled = _peel_transparent_prefixes(segment, index)
         if peeled != index:
-            yield from _references_at(segment, peeled, cwd)
+            yield from _references_at(segment, peeled, cwd, remote_home)
 
 
 def _iter_shell_command_payloads(command: str) -> Iterator[str]:
@@ -1308,7 +1317,8 @@ def _heredoc_write_targets(unit: str) -> Iterator[str]:
 
 
 def _collect_heredoc_written_scripts(
-    command: str, cwd: Optional[str], written: Optional[dict[Path, list[str]]],
+    command: str, cwd: Optional[str], written: Optional[dict[Path, list[str]]], *, resolve=_resolve_lenient,
+    remote_home: Optional[str] = None,
 ) -> dict[Path, list[str]]:
     """Add every body a heredoc in *command* writes to a path to *written*. The file does not exist
     yet when the guard runs, so a later ``bash P`` / ``systemd-run P`` can only be scanned through
@@ -1319,8 +1329,8 @@ def _collect_heredoc_written_scripts(
     written = {} if written is None else written
     for unit, body in iter_heredoc_bodies(command):
         for target in _heredoc_write_targets(unit):
-            for path in _resolved_or_nothing(target, cwd):
-                bodies = written.setdefault(_resolve_lenient(path), [])
+            for path in _resolved_or_nothing(target, cwd, remote_home):
+                bodies = written.setdefault(resolve(path), [])
                 if body not in bodies:
                     bodies.append(body)
     return written
@@ -1328,16 +1338,19 @@ def _collect_heredoc_written_scripts(
 
 def _walk_candidates(
     command: str, walk_command: str, cwd: Optional[str], executed: bool, soft: bool,
+    remote_home: Optional[str] = None,
 ) -> list[tuple[Path, bool, bool, bool]]:
     """Referenced-script candidates: executed-view paths first, then paths only mentioned in masked
     bodies. A heredoc body written to a candidate path is that script's text (see the walk); a body
     that is only written stays documentation (#88336)."""
     candidates = [
-        (path, executed, by_shell, soft) for path, by_shell in _iter_referenced_shell_scripts(walk_command, cwd=cwd)
+        (path, executed, by_shell, soft)
+        for path, by_shell in _iter_referenced_shell_scripts(walk_command, cwd=cwd, remote_home=remote_home)
     ]
     if walk_command != command:
         candidates += [
-            (path, False, by_shell, False) for path, by_shell in _iter_referenced_shell_scripts(command, cwd=cwd)
+            (path, False, by_shell, False)
+            for path, by_shell in _iter_referenced_shell_scripts(command, cwd=cwd, remote_home=remote_home)
         ]
     return candidates
 
@@ -1495,6 +1508,7 @@ def _read_script_for_scanning(script_path: str) -> tuple[str, Optional[str]]:
 def _read_walk_candidate(
     script_path: Path, candidate_executed: bool, budget: _LifecycleScanBudget,
     read_remote_script: Optional[_ReadRemoteScriptFn], depth: int,
+    *, remote_only: bool = False, resolved: Optional[Path] = None,
 ) -> tuple[Optional[str], Optional[bool]]:
     """``(text, stop)`` for one walk candidate. *stop* None: use *text* (None = nothing to scan);
     True/False: the walk's verdict on a refusal or exhausted budget (False ends the mention walk)."""
@@ -1505,7 +1519,7 @@ def _read_walk_candidate(
     # Never read more than the walk can still afford to tokenize; a file larger than the
     # remainder fails closed exactly like an oversized one.
     failed_before = budget.failed_reads
-    script_text, unsafe, reason = _read_referenced_script_checked(
+    script_text, unsafe, reason = (None, False, None) if remote_only else _read_referenced_script_checked(
         script_path, max_bytes=budget.bytes_remaining, budget=budget)
     if unsafe:
         if _unsafe_read_refuses(budget, failed_before, candidate_executed):
@@ -1519,7 +1533,8 @@ def _read_walk_candidate(
                 return None, _budget_exhausted(budget, "remote reads", depth)
             return None, False
         script_text, unsafe = _sanitize_remote_script_text(
-            read_remote_script(str(script_path)), max_bytes=budget.bytes_remaining
+            read_remote_script(str(resolved if remote_only and resolved is not None else script_path)),
+            max_bytes=budget.bytes_remaining,
         )
         if unsafe:
             if candidate_executed:
@@ -1562,6 +1577,7 @@ def _contains_unsafe_gateway_action(
     read_remote_script: Optional[_ReadRemoteScriptFn] = None, executed: bool = True,
     written: Optional[dict[Path, list[str]]] = None, charge: bool = True,
     gateway_pid: Optional[int] = None, soft_refs: bool = False, rescan: bool = False,
+    remote_only: bool = False, remote_home: Optional[str] = None,
 ) -> bool:
     """``executed=False`` means *command* is the content of a file that is only MENTIONED in inert
     (masked) text: it is still scanned for a literal lifecycle command, but "could not scan" (budget,
@@ -1579,7 +1595,9 @@ def _contains_unsafe_gateway_action(
     if not budget.charge_text(command, written_body=not charge, rescan=rescan):
         return _budget_exhausted(budget, "text", depth) if executed else False
     # Before the PID check: a kill payload it rescans (`sh -c 'bash P'`) resolves P to its written body.
-    written = _collect_heredoc_written_scripts(command, cwd, written)
+    from posixpath import normpath
+    resolve = (lambda path: Path(normpath(str(path)))) if remote_only else _resolve_lenient
+    written = _collect_heredoc_written_scripts(command, cwd, written, resolve=resolve, remote_home=remote_home)
 
     def recurse(
         text: str, cwd: Optional[str], executed: bool, charge: bool = True, soft_refs: bool = False,
@@ -1589,6 +1607,7 @@ def _contains_unsafe_gateway_action(
             text, cwd=cwd, depth=depth + 1, visited=visited, budget=budget,
             read_remote_script=read_remote_script, executed=executed, written=written,
             charge=charge, gateway_pid=gateway_pid, soft_refs=soft_refs, rescan=rescan,
+            remote_only=remote_only, remote_home=remote_home,
         )
 
     if _direct_lifecycle_scan(command) or (
@@ -1619,9 +1638,9 @@ def _contains_unsafe_gateway_action(
     # oversized/binary, budget) stay restricted to the executed view — a mere data mention must not
     # trip them. Executed candidates come first so a mention never starves a real script's budget.
     for script_path, candidate_executed, by_shell, soft in _walk_candidates(
-        command, walk_command, cwd, executed and not soft_refs, soft_refs,
+        command, walk_command, cwd, executed and not soft_refs, soft_refs, remote_home,
     ):
-        resolved = _resolve_lenient(script_path)
+        resolved = resolve(script_path)
         # A soft reference runs written bodies when any version looks like a script (see above): an
         # overwrite can turn a python-shebang file into shell text before the code runs it.
         body_run = candidate_executed or (
@@ -1630,7 +1649,7 @@ def _contains_unsafe_gateway_action(
         if _scan_written_bodies(bodies, recurse, cwd, body_run):
             return True
         # Do not touch a FileProvider path even to discover whether the file is hydrated.
-        if _on_cloud_path(script_path):
+        if not remote_only and _on_cloud_path(script_path):
             if candidate_executed:
                 return _refuse_unreadable(
                     budget, script_path, f"`{script_path}` {_READER_REASONS[script_reader.REASON_CLOUD]}")
@@ -1647,7 +1666,9 @@ def _contains_unsafe_gateway_action(
         rescan = script_text is not None
         if not rescan:
             script_text, stop = _read_walk_candidate(
-                script_path, candidate_executed, budget, read_remote_script, depth)
+                script_path, candidate_executed, budget, read_remote_script, depth,
+                remote_only=remote_only, resolved=resolved,
+            )
             if stop is not None:
                 if stop:
                     return True
@@ -1668,7 +1689,8 @@ def _contains_unsafe_gateway_action(
         run = candidate_executed or (soft and as_shell)
         if run and as_shell:
             visited[resolved] = _CHECKED_AS_SHELL
-        if recurse(script_text, _resolve_script_directory(str(resolved)) or cwd, run,
+        directory = str(resolved.parent) if remote_only else (_resolve_script_directory(str(resolved)) or cwd)
+        if recurse(script_text, directory, run,
                    rescan=rescan, soft_refs=(candidate_executed or soft) and not as_shell):
             return True
     return False
@@ -1677,7 +1699,7 @@ def _contains_unsafe_gateway_action(
 def scan_gateway_lifecycle(
     command: str, *, cwd: Optional[str] = None,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None,
-    gateway_pid: Optional[int] = None,
+    gateway_pid: Optional[int] = None, remote_only: bool = False, remote_home: Optional[str] = None,
 ) -> tuple[bool, Optional[str]]:
     """``(unsafe, refusal)``: *refusal* names a non-lifecycle reason the walk failed closed (budget,
     size, device, live SQLite, cloud, read time limit) so callers can tell the model; ``None`` when the verdict is a
@@ -1698,9 +1720,12 @@ def scan_gateway_lifecycle(
         unsafe = _contains_unsafe_gateway_action(
             command, cwd=cwd, depth=0, visited={}, budget=budget,
             read_remote_script=read_remote_script, gateway_pid=gateway_pid,
+            remote_only=remote_only, remote_home=remote_home,
         )
         return unsafe, budget.refusal if unsafe else None
-    except Exception:
+    except Exception as exc:
+        if remote_only:
+            return True, str(exc)
         logger.warning(
             "lifecycle guard referenced-script walk failed; "
             "falling back to direct-scan verdict",
@@ -1725,11 +1750,50 @@ def contains_gateway_lifecycle_command_or_referenced_script(
     return scan_gateway_lifecycle(command, cwd=cwd, read_remote_script=read_remote_script)[0]
 
 
-def check_gateway_lifecycle(prompt: Optional[str], script: Optional[str] = None) -> None:
+def _check_managed_cron_lifecycle(prompt, script, workdir):
+    from cron.executor_script import managed_script_source
+    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
+
+    text = prompt or ""
+    if not script and not workdir:
+        if _lifecycle_command_scan_with_data_exemption(text):
+            raise GatewayLifecycleBlocked("Blocked: cron jobs cannot run gateway lifecycle commands.")
+        return
+    try:
+        primary, reference, default_cwd, remote_home = managed_script_source()
+        if script:
+            path, contents = primary(script)
+            text = f"{text}\n{contents}"
+            if Path(path).suffix == ".py":
+                if _lifecycle_command_scan_with_data_exemption(text):
+                    raise GatewayLifecycleBlocked("Blocked: cron jobs cannot run gateway lifecycle commands.")
+                return
+            default_cwd = str(Path(path).parent)
+        unsafe, refusal = scan_gateway_lifecycle(text, cwd=workdir or default_cwd,
+                                                read_remote_script=reference, remote_only=True, remote_home=remote_home)
+    except SshWorkspaceFsError as exc:
+        raise GatewayLifecycleBlocked(f"Could not inspect the cron script on the SSH executor. {exc}") from exc
+    if unsafe:
+        raise GatewayLifecycleBlocked(refusal or "Blocked: cron jobs cannot run gateway lifecycle commands.")
+
+
+def check_job_gateway_lifecycle(prompt, script, monitor_script, *, workdir=None):
+    from hermes_cli.main_resume_args import uses_managed_executor
+
+    check_gateway_lifecycle(prompt, script or monitor_script, workdir=workdir)
+    if script and monitor_script and monitor_script != script and uses_managed_executor():
+        check_gateway_lifecycle(None, monitor_script, workdir=workdir)
+
+
+def check_gateway_lifecycle(prompt: Optional[str], script: Optional[str] = None, *,
+                            workdir: Optional[str] = None) -> None:
     """Raise ``GatewayLifecycleBlocked`` if *prompt* or *script* contains a gateway-lifecycle
     command. The script is read from disk and concatenated with the prompt so a command cannot slip
     through by being split across the two. Callers let the ``ValueError``-shaped exception
     propagate."""
+    from hermes_cli.main_resume_args import uses_managed_executor
+    if uses_managed_executor():
+        return _check_managed_cron_lifecycle(prompt, script, workdir)
     combined = prompt or ""
     python_script = False
     refusal: Optional[str] = None

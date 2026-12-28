@@ -118,3 +118,58 @@ def test_combined_result_omits_the_key_when_live_transcripts_were_unavailable(mo
     combined = _execute_and_aggregate(_batch(None))
 
     assert "delegation_id" not in combined
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_ssh_transcript_keeps_task_index_when_first_writer_fails(monkeypatch, tmp_path, enabled):
+    import json
+    from agent.subagents import background, batch as batches, live_log
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.setenv("TERMINAL_SSH_SYNC_FILES", str(enabled))
+    batch = _batch(None)
+    batch.task_list.append({"goal": "B"})
+    batch.children.append((1, batch.task_list[1], _CompletingChild("second")))
+    batch.unit_id = "unit"
+    original = live_log.LiveTranscriptWriter
+
+    def writer(delegation_id, index, *args, **kwargs):
+        if index == 0:
+            return SimpleNamespace(path=None)
+        return original(delegation_id, index, *args, **kwargs)
+
+    noticed = []
+    ready = threading.Event()
+
+    def run_child(index, task, child):
+        if index == 0:
+            assert ready.wait(5)
+        return {"task_index": index, "status": "error", "error": "failed"}
+
+    def notice(unit, entry, **kwargs):
+        noticed.append(entry)
+        ready.set()
+
+    monkeypatch.setattr(live_log, "LiveTranscriptWriter", writer)
+    monkeypatch.setattr(batches, "record_unit_child", lambda *args: None)
+    monkeypatch.setattr(background, "push_task_failure_notice", notice)
+    monkeypatch.setattr(batch, "run_child", run_child)
+    batch.max_children = 2
+    batch.live_deleg_id, batch.live_writers, batch.live_paths = create_live_transcripts(batch.task_list)
+    path = batch.live_writers[1].path
+    remote = f"~/.hermes/{path.relative_to(tmp_path).as_posix()}" if enabled else None
+    child = batch.children[1][2]
+    child._live_transcript_path = str(path)
+    record = {"owner_agent_session_id": "parent", "agent": child, "subagent_id": "child"}
+    monkeypatch.setattr(registry, "_active_subagents", {"child": record})
+    listed = registry._list_payload(batch.parent_agent)["subagents"][0]
+    dispatched = _dispatched_payload(batch, [(batch, batch.unit_id)])
+    completed = _execute_and_aggregate(batch, honor_parent_interrupt=False)
+    assert noticed[0]["task_index"] == 1 and noticed[0].get("live_transcript") == remote
+    assert listed.get("live_transcript") == remote
+    assert "live_transcript" not in completed["results"][0]
+    assert completed["results"][1].get("live_transcript") == remote
+    assert dispatched.get("live_transcripts", []) == completed.get("live_transcripts", []) == ([remote] if remote else [])
+    manifest = json.loads((path.parent / "manifest.json").read_text())
+    assert [task["log"] for task in manifest["tasks"]] == [None, str(path)]

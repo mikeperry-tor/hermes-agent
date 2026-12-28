@@ -12,7 +12,8 @@ from typing import Any
 
 from gateway.platforms.event import MessageEvent
 from hermes_constants import get_hermes_dir, get_hermes_home, get_routing_process_hermes_home, hermes_home_key
-from terminal_backends.credential_files import to_agent_visible_cache_path
+from terminal_backends.credential_files import agent_visible_output_path, to_agent_visible_cache_path
+from terminal_backends.terminal_scope import terminal_env
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -56,19 +57,30 @@ def unavailable_attachment(text: str, raw: str) -> str:
     return text.replace(f'saved at: {raw}]', 'unavailable in this sandbox]').replace(raw, 'unavailable in this sandbox')
 
 
+def inbound_media_path(path: str) -> str | None:
+    """Absolute adapter paths refer to files on the gateway host. Leave URLs intact."""
+    return agent_visible_output_path(path) if os.path.isabs(path) else to_agent_visible_cache_path(path)
+
+
+def render_attachment_path(text: str, raw: str, visible: str | None, *, moved: bool = False) -> str:
+    if not visible:
+        return unavailable_attachment(text, raw)
+    if moved or terminal_env("TERMINAL_ENV").strip().lower() == "ssh":
+        return text.replace(raw, visible)
+    return text
+
+
 def _render_attachment(event: MessageEvent, raw: str, dest: str | None) -> None:
     # Queued voice turns consume the prepared transcript instead of event.text.
     pending = getattr(event, "_gateway_pending_stt_text", None)
     if dest and not pending and not event.text:
         return
-    visible = to_agent_visible_cache_path(dest, host_spill=True) if dest else None
+    visible = inbound_media_path(dest) if dest else None
 
     def render(text: str) -> str:
         if not dest and raw not in text:
             return f"[File unavailable in this sandbox]\n{text}"
-        if not visible:
-            return unavailable_attachment(text, raw)
-        return text.replace(raw, visible) if dest != raw else text
+        return render_attachment_path(text, raw, visible, moved=dest != raw)
 
     event.text = render(event.text or '')
     if pending:

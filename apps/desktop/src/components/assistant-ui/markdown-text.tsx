@@ -52,6 +52,7 @@ import {
   mediaPathFromMarkdownHref,
   validImageDimensions
 } from '@/lib/media'
+import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
@@ -240,13 +241,32 @@ function trackedLinkPreview({ children, className, props, target, text }: Tracke
   return null
 }
 
+function relativeWorkspaceLink(href?: string): string | null {
+  if (!href || !isDesktopFsRemoteMode() || /[:?#\\]/.test(href)) {
+    return null
+  }
+
+  const explicit = /^(?:\.\.?\/)(?!\/)/.test(href)
+  const fileName = /^(?:[\w-]+\/)*(?:(?:Dockerfile|Makefile|README|LICENSE)|[^/]+\.(?:txt|md|csv|json|ya?ml|toml|lock|conf|log|py|go|rs|c|h|cpp|java|sql|css|ts|tsx|js|jsx|sh|pdf|png|jpe?g|webp|gif|svg|html?))$/i
+  if (!explicit && !fileName.test(href)) {
+    return null
+  }
+  try {
+    const decoded = decodeURIComponent(href)
+    return /%2f|%5c/i.test(href) || decoded.split('/').some((part, i) =>
+      (part === '.' || part === '..') && part !== href.split('/')[i]
+    ) ? null : decoded
+  } catch {
+    return null
+  }
+}
+
 function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {
   const mediaImagePath = mediaImagePathFromMarkdownHref(href)
 
   if (mediaImagePath) {
     return <MarkdownImage alt={childrenToText(children) || mediaName(mediaImagePath)} src={mediaImagePath} />
   }
-
   const mediaPath = mediaPathFromMarkdownHref(href)
 
   if (mediaPath) {
@@ -272,7 +292,7 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
     return <ToolMediaSlot path={mediaPath}>{builtIn}</ToolMediaSlot>
   }
 
-  const previewTarget = previewTargetFromMarkdownHref(href)
+  const previewTarget = previewTargetFromMarkdownHref(href) ?? relativeWorkspaceLink(href)
 
   if (previewTarget) {
     return <PreviewAttachment target={previewTarget} />
@@ -648,7 +668,7 @@ function holdsMediaLink(children: ReactNode): boolean {
     const href = typeof child.props.href === 'string' ? child.props.href : ''
 
     return (
-      (href !== '' && (mediaPathFromMarkdownHref(href) !== null || (!href.startsWith('#') && isFileMediaPath(href)))) ||
+      (href !== '' && (mediaPathFromMarkdownHref(href) !== null || relativeWorkspaceLink(href) !== null || (!href.startsWith('#') && isFileMediaPath(href)))) ||
       holdsMediaLink(child.props.children)
     )
   })

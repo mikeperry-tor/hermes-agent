@@ -189,7 +189,7 @@ def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Opti
     return None
 
 
-def _redact_spill_file(path, total_chars, command) -> list[tuple[str, Any]]:
+def _redact_spill_file(path, total_chars, command, *, ssh: bool) -> list[tuple[str, Any]]:
     """Spill handle so the model can read the omitted middle instead of
     re-running. The collector wrote it raw; redact it with the same pass so no
     secret persists unmasked on disk. On failure drop the handle (and file)."""
@@ -209,7 +209,8 @@ def _redact_spill_file(path, total_chars, command) -> list[tuple[str, Any]]:
         with _quiet("spill unlink"):
             Path(path).unlink()
         return []
-    if not to_agent_visible_cache_path(path, host_spill=True):
+    # The collector writes raw output to a host-only directory outside SSH file sync.
+    if ssh or not to_agent_visible_cache_path(path, host_spill=True):
         return [("output_total_chars", total_chars), ("truncation_note",
                 "Output exceeded the capture window (head+tail shown). Full output unavailable in this sandbox.")]
     note = ("Output exceeded the capture window (head+tail shown). "
@@ -294,7 +295,7 @@ def finalize_foreground_result(
         ("cwd", changed_cwd),
         ("environment_recreated", _ENV_RECREATED_NOTE if result.get("environment_recreated") else None),
         ("cwd_fallback", _cwd_fallback_note(result.get("cwd_fallback"))),
-        *_redact_spill_file(result.get("full_output_path"), result.get("output_total_chars"), command),
+        *_redact_spill_file(result.get("full_output_path"), result.get("output_total_chars"), command, ssh=ssh),
         ("verification_evidence", None if ssh else _verification_evidence(
             command, command_cwd, session_id or task_id or effective_task_id or "default",
             returncode, output, result.get("pipeline_status"))),

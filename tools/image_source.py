@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -84,6 +86,11 @@ async def resolve_image_source(
     # Everything else is a filesystem path — including bare relative names like "pic.png"
     # (a path-shape gate here regressed them once).
     candidate = s[len("file://"):] if s.lower().startswith("file://") else s
+    from hermes_cli.main_resume_args import uses_managed_executor  # health: allow PLC0415 -- lazy to avoid tools -> hermes_cli import cycle
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- lazy to avoid tools -> terminal_backends import cycle
+    if hosted_scope() is None and uses_managed_executor():
+        image, _ = await asyncio.to_thread(read_managed_media_path, candidate, permitted=permitted)
+        return image
     p = Path(os.path.expanduser(candidate))
     host_target = _permitted_host_read_target(p, ctx)
     # Local backend only: under a sandbox a miss must still reach the in-container read, so the
@@ -103,6 +110,148 @@ async def resolve_image_source(
         # Any path was host-readable, so a miss means the file doesn't exist.
         raise SourceNotFound(f"media file not found: '{p}'", src=s, origin="file")
     return await _resolve_container_fallback(p, ctx, s, permitted)
+
+
+_MANAGED_DELIVERABLE_MEDIA_CACHE_SUBDIRS = (
+    "cache/images",
+    "image_cache",
+    "cache/browser-use/screenshots",
+    "cache/generated",
+    "cache/screenshots",
+    "browser_screenshots",
+    "cache/audio",
+    "audio_cache",
+    "cache/videos",
+    "video_cache",
+    "cache/video",
+    "images",
+)
+
+_MANAGED_MEDIA_CACHE_SUBDIRS = (
+    "cache/images",
+    "image_cache",
+    "cache/browser-use/screenshots",
+    "cache/vision",
+    "temp_vision_images",
+    "cache/generated",
+    "cache/screenshots",
+    "browser_screenshots",
+    "cache/videos",
+    "video_cache",
+    "cache/video",
+    "temp_video_files",
+    "images",
+)
+
+
+def _resolve_managed_media_cache_path(
+    path: str, *, subdirs: tuple[str, ...] = _MANAGED_MEDIA_CACHE_SUBDIRS,
+) -> Optional[Path]:
+    """Return a resolved active-profile media cache file, or None when outside allowed cache roots."""
+    from hermes_constants import get_hermes_home  # health: allow PLC0415 -- lazy to avoid import cycle
+
+    home = get_hermes_home()
+    if path.startswith("~/.hermes/"):
+        rel = path[len("~/.hermes/"):]
+        if not any(rel.startswith(f"{sub}/") for sub in subdirs):
+            return None
+        candidate = home / rel
+    else:
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            return None
+    if candidate.is_symlink():
+        return None
+    try:
+        resolved = candidate.resolve(strict=True)
+        if not stat.S_ISREG(resolved.stat().st_mode):
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    for sub in subdirs:
+        root = home / sub
+        if not root.is_dir():
+            continue
+        try:
+            root_resolved = root.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if resolved.is_relative_to(root_resolved):
+            return resolved
+    return None
+
+
+def _retained_input(path: str) -> Optional[Path]:
+    """Match a published gateway input in the active profile, including its SSH alias."""
+    if "/native-inputs/" not in path:
+        return None
+    from hermes_constants import get_hermes_dir, get_hermes_home  # health: allow PLC0415 -- lazy profile resolution
+
+    root = get_hermes_dir("cache/documents", "document_cache") / "native-inputs"
+    candidate = Path(path)
+    alias = Path("~/.hermes/cache/documents/native-inputs")  # health: allow HX001 -- remote SSH spelling
+    if candidate.parent.parent == alias:
+        candidate = root / candidate.parent.name / candidate.name
+    if candidate.parent.parent != root or not re.fullmatch(r"[0-9a-f]{64}", candidate.parent.name):
+        return None
+    try:
+        expected = get_hermes_home().resolve() / candidate.relative_to(get_hermes_home())
+        if candidate.resolve(strict=True) == expected and candidate.is_file():
+            return candidate
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
+def read_managed_media_path(path: str, *, permitted: tuple = ("image",), session_id: str = "") -> tuple[ResolvedImage, str]:
+    """Read media from the selected SSH workspace, profile media cache, or session staging."""
+    from pathlib import PurePosixPath  # health: allow PLC0415 -- scoped to managed SSH path resolution
+    from posixpath import join, normpath  # health: allow PLC0415 -- scoped to managed SSH path resolution
+    from agent.ssh_context_references import reference_workspace  # health: allow PLC0415 -- lazy to avoid tools -> agent import cycle
+    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError  # health: allow PLC0415 -- lazy to avoid tools -> hermes_cli import cycle
+
+    if path.startswith("staged:"):
+        from agent.ssh_staged_references import resolve_staged_reference  # health: allow PLC0415 -- lazy to avoid tools -> agent import cycle
+        from approval.context import get_current_tool_session_id  # health: allow PLC0415 -- lazy to avoid import cycle
+
+        staged = resolve_staged_reference(path, session_id or get_current_tool_session_id())
+        if staged is None:
+            raise SourceNotFound("The staged media is unavailable.", src=path, origin="file")
+        _guard_credential_read(staged, path)
+        try:
+            data = _read_host_bytes_bounded(staged, path, _MAX_INGEST_BYTES)
+        except OSError as exc:
+            raise SourceNotFound("The staged media is unavailable.", src=path, origin="file") from exc
+        return _finalize(data, "", "file", path, permitted), path
+    retained = _retained_input(path)
+    cached = retained or _resolve_managed_media_cache_path(path)
+    if cached is not None:
+        _guard_credential_read(cached, path)
+        try:
+            data = _read_host_bytes_bounded(cached, path, _MAX_INGEST_BYTES)
+        except OSError as exc:
+            raise SourceNotFound("The cached media is unavailable.", src=path, origin="file") from exc
+        if retained and hashlib.sha256(data).hexdigest() != retained.parent.name:
+            raise SourceNotFound("The retained media changed.", src=path, origin="file")
+        return _finalize(data, "", "file", path, permitted), str(cached)
+    if path.startswith("~"):
+        raise SourceUnsafe("Use a path within the selected SSH workspace.", src=path, origin="container")
+    try:
+        workspace = reference_workspace(None)
+        if workspace is None:
+            raise SshWorkspaceFsError("ECONN", "The SSH executor workspace is unavailable.")
+        requested = normpath(join(workspace.cwd, str(PurePosixPath(path))))
+        resolved, _, payload = workspace.backend.reference_path(
+            requested, workspace.grants or (workspace.cwd,), kind="regular", limit=_MAX_INGEST_BYTES, complete=True)
+        data = base64.b64decode(payload[1], validate=True)
+    except SshWorkspaceFsError as exc:
+        error_type = SourceTooLarge if exc.code == "EFBIG" else SourceNotFound
+        raise error_type(str(exc), src=path, origin="container") from exc
+    except (ValueError, TypeError, IndexError) as exc:
+        raise NotAnImage("The SSH executor returned invalid media data.", src=path, origin="container") from exc
+    if len(data) > _MAX_INGEST_BYTES:
+        raise SourceTooLarge("media exceeds size limit", src=path, origin="container")
+    return _finalize(data, "", "container", path, permitted), resolved
 
 
 def _read_host_bytes_bounded(path: Path, src: str, cap: int) -> bytes:

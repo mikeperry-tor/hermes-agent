@@ -114,6 +114,7 @@ def approval_ends(job: dict[str, Any]) -> str:
 
 
 _PREVIEW_BYTES = 16 * 1024
+_MANAGED_SCRIPT_HASH_MAX_BYTES = 1024 * 1024
 
 
 def _script_path(script: str) -> Path:
@@ -121,13 +122,37 @@ def _script_path(script: str) -> Path:
     return path if path.is_absolute() else get_hermes_home() / "scripts" / path
 
 
+def _managed_executor_active() -> bool:
+    from hermes_cli.main_resume_args import uses_managed_executor  # health: allow PLC0415 -- lazy to avoid tools -> hermes_cli import cycle
+    return uses_managed_executor()
+
+
+def _read_managed_script(script: str, *, read_limit: int | None = None) -> tuple[str, bytes, int] | None:
+    from cron.executor_script import read_managed_script_bytes  # health: allow PLC0415 -- lazy to avoid tools -> cron import cycle
+    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError  # health: allow PLC0415 -- lazy to avoid tools -> hermes_cli import cycle
+    try:
+        return read_managed_script_bytes(script, max_bytes=_MANAGED_SCRIPT_HASH_MAX_BYTES, read_limit=read_limit)
+    except (OSError, ValueError, SshWorkspaceFsError):
+        return None
+
+
 def scripts_seen(job: dict[str, Any]) -> tuple:
     """Which code the job would run, by content: ``(key, path, sha256 or None)`` for its script and monitor
     script. Taken when a card is rendered and taken again at save; a file replaced while the card waited
     (``print(1)`` shown, ``print(2)`` saved) is a different job from the one approved."""
+    managed_ssh = _managed_executor_active()
     seen = []
     for key in ("script", "monitor_script"):
         if not job.get(key):
+            continue
+        if managed_ssh:
+            loaded = _read_managed_script(job[key])
+            if loaded is not None:
+                path_str, data, _ = loaded
+                digest: str | None = hashlib.sha256(data).hexdigest()
+            else:
+                path_str, digest = job[key], None
+            seen.append((key, path_str, digest))
             continue
         try:  # streamed: a large file is hashed in chunks, never held whole
             path = _script_path(job[key])
@@ -172,6 +197,15 @@ def _require_as_shown(job: dict[str, Any], scripts: tuple) -> None:
 def _script_shown(job: dict[str, Any], key: str = "script") -> str:
     """The script a job runs, with its first lines when it can be read: a card never hides code."""
     script = job.get(key) or ""
+    if _managed_executor_active():
+        loaded = _read_managed_script(script, read_limit=_PREVIEW_BYTES + 1)
+        if loaded is None:
+            return f"script {script}"
+        _, head, total_size = loaded
+        lines = head[:_PREVIEW_BYTES].decode("utf-8-sig", errors="replace").splitlines()
+        more = len(lines) > 40 or total_size > _PREVIEW_BYTES or len(head) > _PREVIEW_BYTES
+        body = "\n".join(lines[:40]) + ("\n... (the file continues; read it before allowing)" if more else "")
+        return f"script {script}:\n{body}"
     try:  # a bounded read: a huge monitor file costs a preview, never its whole size in memory
         with _script_path(script).open("rb") as handle:
             head = handle.read(_PREVIEW_BYTES + 1)

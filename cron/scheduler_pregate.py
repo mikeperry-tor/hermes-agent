@@ -56,7 +56,8 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
         # An owner rechecking an edited monitor source stages too: it commits below, under the
         # firer's claim, like a forwarded change.
         restage: Optional[list] = [] if prepared is not None else staged
-        early, _extra, monitor_context = s._apply_monitor_gate(job, job_id, job_name, extra_prompt, restage)
+        early, _extra, monitor_context = s._apply_monitor_gate(
+            job, job_id, job_name, extra_prompt, restage, cancel_event=cancel_event)
         if early is not None:
             return early, None, None
         if prepared is not None and restage:

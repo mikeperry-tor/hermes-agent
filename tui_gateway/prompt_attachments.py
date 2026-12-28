@@ -237,6 +237,9 @@ def _format_ref_value(value: str) -> str:
 
 def _attachment_ref_path(session: dict, target: Path) -> str:
     """Workspace-relative path for an attachment, or the absolute path if outside."""
+    if session.get("executor_attachment_session"):
+        from agent.ssh_staged_references import attachment_reference
+        return attachment_reference(target)
     workspace = Path(_session_cwd(session)).resolve()
     try:
         return str(target.resolve().relative_to(workspace)).replace(os.sep, "/")
@@ -307,6 +310,17 @@ def _decode_inline_attachment_data_url(data_url: str, *, max_bytes: int | None) 
         raise ValueError("invalid data_url payload") from exc
 
 
+def _attachment_destination(session: dict, filename: str, executor_session: str | None):
+    filename = _sanitize_attachment_name(filename)
+    if executor_session:
+        import secrets
+        from agent.ssh_staged_references import attachment_directory
+
+        root = attachment_directory(Path(session["profile_home"]), executor_session)  # ty: ignore[unresolved-reference]
+        return root, f"{secrets.token_hex(16)}-{filename.replace(':', '_')}"
+    return _session_home_dir(session, "attachments"), filename
+
+
 def _stage_session_file_attachment(
     session: dict, *, raw_path: str, data_url: str, name: str, max_bytes: int | None = None,
     staged: bool = False,
@@ -318,7 +332,8 @@ def _stage_session_file_attachment(
     path in the profile's ``uploads/``) is always copied. ``max_bytes`` caps the copy of a
     browser upload; a host file is copied whatever its size, inline bytes up to
     ``_ATTACHMENT_MAX_BYTES``."""
-    workspace = Path(_session_cwd(session)).resolve()
+    executor_session = session.get("executor_attachment_session")
+    workspace = None if executor_session else Path(_session_cwd(session)).resolve()
     resolved = None
     if raw_path:
         try:
@@ -340,7 +355,7 @@ def _stage_session_file_attachment(
             # Verify/open the source before returning in-place or allocating in attachments/ so
             # source EPERM (e.g. macOS TCC on ~/Downloads or ~/Desktop, even when workspace is ~)
             # stays distinct from destination storage errors and triggers the byte fallback.
-            if _referenced_in_place(session, resolved, workspace, staged=staged):
+            if workspace is not None and _referenced_in_place(session, resolved, workspace, staged=staged):
                 with resolved.open("rb"):
                     pass
                 return resolved, False
@@ -359,9 +374,8 @@ def _stage_session_file_attachment(
         payload = _decode_inline_attachment_data_url(data_url, max_bytes=max_bytes)
         filename = _sanitize_attachment_name(name or Path(str(raw_path or "")).name)
     try:
-        root = _session_home_dir(session, "attachments")
-        root.mkdir(parents=True, exist_ok=True)
-        filename = _sanitize_attachment_name(filename)
+        root, filename = _attachment_destination(session, filename, executor_session)
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
         target = root / filename
         stem = Path(filename).stem or "attachment"
         suffix = Path(filename).suffix

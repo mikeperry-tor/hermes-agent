@@ -767,6 +767,7 @@ def _prepare_read_target(path: str, task_id: str):
     if uses_ssh_for_task(task_id):
         file_ops = _get_ssh_file_ops(task_id)
         input_path = _anchor_ssh_path(path, task_id)
+        file_ops.env.sync_attachment_paths(input_path)
         inspected = _validated_ssh_read_state(file_ops, input_path)
         variant = None
         if inspected.kind == "absent" and (variant := file_ops._unicode_variant_match(inspected.path, ssh_path=True)):

@@ -980,7 +980,13 @@ class ShellFileOperations(FileOperations):
     def _ssh_file_value(self, expression: str):
         return _ssh_file_value_impl(self, expression)
 
+    def _force_sync_cache_paths(self, *paths: str) -> None:
+        sm = getattr(self.env, "_sync_manager", None)
+        if sm is not None and any(isinstance(p, str) and ".hermes/cache" in p for p in paths): sm.sync(force=True)
+
     def inspect_ssh_path(self, path: str, *, protect_read: bool = False) -> SSHPathState:
+        if path.startswith(("/", "~")):
+            self._force_sync_cache_paths(path)
         return _inspect_ssh_path_impl(self, path, protect_read=protect_read)
 
     def read_inspected_ssh_file(self, state: SSHPathState, offset: int, limit: int) -> ReadResult:
@@ -1966,8 +1972,8 @@ class ShellFileOperations(FileOperations):
     def search_ssh(self, pattern: str, path: str, target: str, file_glob: str | None,
                    limit: int, offset: int, output_mode: str, context: int,
                    order: str, alternatives: tuple[str, ...] = ()) -> SearchResult:
-        return run_ssh_search(self, pattern, path, target, file_glob, limit, offset, output_mode, context, order,
-                              alternatives)
+        self._force_sync_cache_paths(path, *alternatives)
+        return run_ssh_search(self, pattern, path, target, file_glob, limit, offset, output_mode, context, order, alternatives)
 
     def search(self, pattern: str, path: str = ".", target: str = "content",
                file_glob: Optional[str] = None, limit: int = 50, offset: int = 0,

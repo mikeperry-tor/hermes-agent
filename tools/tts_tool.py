@@ -497,10 +497,25 @@ def _synthesize_chunks(chunks: list[str], base_path: Path, generated_artifacts: 
     return encoded_paths, chunk_results
 
 
+def _terminal_audio_paths(paths: list[str]) -> dict:
+    """Keep the gateway's delivery paths and name their terminal copies when available."""
+    from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- avoid tools and terminal backend import cycle
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable  # health: allow PLC0415 -- keep internal speech playback independent of terminal setup
+
+    try:
+        visible = [to_agent_visible_cache_path(path) for path in paths]
+    except TerminalPolicyUnavailable:
+        return {}
+    if None in visible or visible == paths:
+        return {}
+    return {"agent_visible_audio": visible[0], "agent_visible_audio_paths": visible}
+
+
 def text_to_speech_tool(
     text: str, output_path: Optional[str] = None, speed: Optional[float] = None,
     instructions: Optional[str] = None,
-    voice_id: Optional[str] = None, find_voices: Optional[dict[str, Any]] = None) -> str:
+    voice_id: Optional[str] = None, find_voices: Optional[dict[str, Any]] = None, *,
+    include_terminal_paths: bool = False) -> str:
     """Convert text to speech with long-form chunking; returns the JSON result envelope.
 
     Text is normalized, split into provider-safe chunks (never silently truncated), synthesized
@@ -552,6 +567,7 @@ def text_to_speech_tool(
         return json.dumps({
             "success": True, "file_path": final_paths[0], "file_paths": final_paths,
             "media_tag": _media_tag(final_paths, voice_compatible),
+            **(_terminal_audio_paths(final_paths) if include_terminal_paths else {}),
             "provider": chunk_results[0].get("provider", provider), "voice_compatible": voice_compatible,
             "chunk_count": len(chunks), "delivery_file_count": len(final_paths),
             "combined_chunks": bool(combined_chunks),
@@ -716,6 +732,7 @@ registry.register(
     toolset="tts",
     schema=TTS_SCHEMA,
     handler=lambda args, **kw: text_to_speech_tool(
+        include_terminal_paths=True,
         text=args.get("text", ""),
         **{k: args.get(k) for k in ("speed", "instructions", "voice_id", "find_voices")}),
     check_fn=check_tts_requirements,
