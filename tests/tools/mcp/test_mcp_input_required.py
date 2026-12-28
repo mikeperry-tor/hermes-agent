@@ -62,7 +62,7 @@ def test_approval_form_reaches_the_user_and_the_same_call_completes(
         srv.faults.state_only_first = state_only_first
         out = _call_gated(hermes_home, srv, user)
 
-    assert json.loads(out["result"]) == {"item_id": "doc-1", "approvals": approvals}
+    assert out == {"item_id": "doc-1", "approvals": approvals}
     assert "2026-07-28" in srv.faults.protocol_versions_seen
     assert len(user.forms) == approvals
     question = user.forms[0][0]

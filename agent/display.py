@@ -19,7 +19,8 @@ from utils import safe_json_loads
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
 from tools.results import (
-    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_user_decline)
+    MCP_TOOL_PREFIX, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal,
+    is_user_decline)
 
 logger = logging.getLogger(__name__)
 
@@ -1084,6 +1085,17 @@ def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
     # counting it would escalate refusals into ``repeated_exact_failure_steer``.
     # A user's Deny on an approval card is an answer, not a failed call (``is_user_decline``).
     if is_guardrail_refusal(data) or is_user_decline(data):
+        return False, ""
+
+    # MCP tools report errors via explicit tool_error({"error": ...}) or executor
+    # exception strings; never classify unwrapped isError=False output by prose or shape.
+    if tool_name.startswith(MCP_TOOL_PREFIX):
+        if getattr(result, "_mcp_is_ok", False):
+            return False, ""
+        if isinstance(result, str) and result.startswith("Error executing tool '"):
+            return True, t("display.failure.generic")
+        if isinstance(data, dict) and data.get("error"):
+            return True, f" [{_trim_error(str(data['error']))}]"
         return False, ""
 
     # A denied/timed-out approval carries one human sentence; show it instead of the model-facing

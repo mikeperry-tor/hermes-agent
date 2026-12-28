@@ -327,6 +327,28 @@ class MCPServerTask:
                     len(self._registered_tool_names),
                 )
 
+    @staticmethod
+    def _is_stateless_protocol_version(version: Any) -> bool:
+        return (
+            isinstance(version, str)
+            and len(version) == 10
+            and version[4] == "-"
+            and version[7] == "-"
+            and version[:4].isdigit()
+            and version[5:7].isdigit()
+            and version[8:10].isdigit()
+            and version >= "2026-07-28"
+        )
+
+    def _ping_removed_in_protocol(self, session: Any) -> bool:
+        version = getattr(session, "protocol_version", None)
+        if isinstance(version, str):
+            return self._is_stateless_protocol_version(version)
+        supported = getattr(self.initialize_result, "supported_versions", None)
+        if isinstance(supported, (list, tuple)):
+            return any(self._is_stateless_protocol_version(v) for v in supported)
+        return False
+
     async def _keepalive_probe(self) -> None:
         session = self.session
         if session is None:
@@ -335,7 +357,9 @@ class MCPServerTask:
         async def list_tools():
             await asyncio.wait_for(session.list_tools(), timeout=_KEEPALIVE_RPC_TIMEOUT)
 
-        if not self._ping_unsupported:
+        if not self._ping_unsupported and not (
+            self._advertises_tools() and self._ping_removed_in_protocol(session)
+        ):
             # Fresh per-probe sink: the response hook records this ping's HTTP status under its JSON-RPC id.
             ping_statuses: dict = {}
             try:

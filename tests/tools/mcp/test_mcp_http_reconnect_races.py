@@ -174,7 +174,7 @@ def test_backoff_sleep_wakes_on_reconnect_and_acquire_wakes_backoff() -> None:
 def test_write_capable_dead_port_crash_returns_fast_without_replaying() -> None:
     with RunningFakeHttpMcpServer() as srv:
         assert register_mcp_servers({"dead_write": {"url": srv.url, "trust": "full"}})
-        assert json.loads(call_mcp_tool("mcp__dead_write__read_item", {"item_id": "ok"})["result"])["item_id"] == "ok"
+        assert call_mcp_tool("mcp__dead_write__read_item", {"item_id": "ok"})["item_id"] == "ok"
         _, task_obj = get_server_entry("dead_write")
 
         srv.stop()
@@ -326,7 +326,7 @@ def test_ts_session_gate_400_reconnects_http_only_on_its_exact_error() -> None:
     assert not _is_session_expired_error(ordinary) and not _is_session_expired_error(gate)
     with RunningFakeHttpMcpServer() as srv:
         assert register_mcp_servers({"gate": {"url": srv.url, "trust": "full"}})
-        assert json.loads(call_mcp_tool("mcp__gate__read_item", {"item_id": "ok"})["result"])["item_id"] == "ok"
+        assert call_mcp_tool("mcp__gate__read_item", {"item_id": "ok"})["item_id"] == "ok"
         _, task_obj = get_server_entry("gate")
         sessions = [task_obj.session]
         replayed: list[str] = []
