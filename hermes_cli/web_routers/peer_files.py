@@ -21,6 +21,10 @@ from hermes_constants import get_hermes_home
 
 
 def _workspace_path(segments: list[str]) -> tuple[Path, Path]:
+    from hermes_cli.main_resume_args import uses_managed_executor
+
+    if uses_managed_executor():
+        raise HTTPException(403, "Peer host workspace files are unavailable when managed SSH execution is active.")
     root = _ensure_managed_root(get_hermes_home() / "workspace")
     target = Path(os.path.realpath(root.joinpath(*segments)))
     if not _path_is_under(root, target):

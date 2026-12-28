@@ -72,3 +72,25 @@ def test_staged_file_and_image_guidance(home, monkeypatch, sync):
     assert not error and "example" in block
     assert (f"~/.hermes/{file.relative_to(home)}" in block) == sync
     assert expand_staged_reference(ref, "other", 1000)[1] is None
+
+
+def test_read_file_refreshes_ssh_attachments_before_inspecting(monkeypatch):
+    from unittest.mock import MagicMock
+    from tools.builtin.files import tool as file_tool
+
+    synced = []
+    env = MagicMock()
+    env.sync_attachment_paths.side_effect = lambda p: synced.append(p)
+    file_ops = MagicMock(env=env)
+    inspected = MagicMock(kind="file", path="/home/runner/.hermes/attachments/pdf_1.pdf", secret_file=False)
+    monkeypatch.setattr(file_tool, "uses_ssh_for_task", lambda _: True)
+    monkeypatch.setattr(file_tool, "_get_ssh_file_ops", lambda _: file_ops)
+    monkeypatch.setattr(file_tool, "_anchor_ssh_path", lambda p, _: p)
+    monkeypatch.setattr(file_tool, "_validated_ssh_read_state", lambda _ops, _p: inspected)
+
+    ops, resolved, state, _variant, _secret, early = file_tool._prepare_read_target(
+        "~/.hermes/attachments/pdf_1.pdf", "t1",
+    )
+    assert early is None and ops is file_ops and state is inspected
+    assert str(resolved) == "/home/runner/.hermes/attachments/pdf_1.pdf"
+    assert synced == ["~/.hermes/attachments/pdf_1.pdf"]
